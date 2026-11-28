@@ -1,3 +1,4 @@
 *.asar
 *.asar.bak
 __pycache__/
+lan-test/lan-test-log.txt
