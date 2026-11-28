@@ -10,6 +10,10 @@ This repo contains **only patch scripts**, no part of the app. Everyone needs th
 |---|---|
 | `sim-best-grade` | Simulating a drill gives you the best grade you've earned by actually playing that drill map (an A before = an A when simulated). If you've never played that map, the normal random roll is used. Simulated results don't count towards your best. |
 
+## LAN co-op test
+
+Want to try playing career matches together? Follow the step-by-step tutorial in [lan-test/README.md](lan-test/README.md). It covers the host and friends, Hamachi setup, and what to report back.
+
 ## How to use
 
 1. Close RL Career Hub completely (check the system tray).
