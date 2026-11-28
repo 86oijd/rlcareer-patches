@@ -4,7 +4,9 @@ Checks whether RL Career Hub's bots can be added to a Rocket League **LAN match*
 
 ## Before you start (everyone)
 
-1. **Same virtual network:** all of you install **Radmin VPN** (or ZeroTier). The host creates a network with a name and password, and everyone else joins it. No port forwarding needed.
+1. **Same virtual network:** all of you install **LogMeIn Hamachi** (free for up to 5 people per network). The host makes a network with **Network - Create a new network** (pick a name and password). Everyone else joins with **Network - Join an existing network**. No port forwarding needed.
+   - When Windows asks what kind of network Hamachi is, choose **Private**. If a firewall prompt appears for Rocket League, allow it on **private** networks.
+   - Everyone should show a green dot next to each other in Hamachi before you start.
 2. **Rocket League without anti-cheat:** LAN is only available when the game runs with anti-cheat off. Friends with RL Career Hub installed can start any drill or match from it, then quit to the main menu. Their game is then in the right mode.
 3. **The host has played at least one career match**, so the test can reuse that match's real bots and kits. Without one, it uses standard Psyonix bots.
 
