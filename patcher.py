@@ -7,10 +7,15 @@ The unmodified file is kept as app.asar.bak; run with --restore to put it back.
 Usage:  python patcher.py "<RL Career Hub install folder>" [--restore]
 (patch.bat runs this with the Python that ships inside RL Career Hub, so nothing needs installing.)
 """
+import hashlib
+import json
 import os
 import re
 import shutil
+import struct
 import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 # --------------------------------------------------------------------------- helpers
@@ -76,6 +81,142 @@ def patch_sim_best_grade(text):
     return text[:start] + out + text[end:]
 
 
+# --------------------------------------------------------------------------- asar archive
+
+class Asar:
+    """Minimal reader/writer for Electron's asar format.
+
+    Changed and new files are appended after the original data; the original bytes are kept
+    as they are, so every untouched file stays byte-identical.
+    """
+    BLOCK = 4 * 1024 * 1024
+
+    def __init__(self, data):
+        json_len = struct.unpack_from('<I', data, 12)[0]
+        self.header = json.loads(data[16:16 + json_len].decode('utf-8'))
+        self.base = 8 + struct.unpack_from('<I', data, 4)[0]
+        self.body = data[self.base:]
+        self.extra = []  # appended blobs
+        self.extra_len = 0
+
+    def _node(self, path, create=False):
+        node = self.header
+        parts = path.split('/')
+        for i, part in enumerate(parts):
+            files = node.setdefault('files', {}) if create else node.get('files', {})
+            if part not in files:
+                if not create:
+                    raise PatchError('%s is not in app.asar' % path)
+                files[part] = {} if i == len(parts) - 1 else {'files': {}}
+            node = files[part]
+        return node
+
+    def read(self, path):
+        node = self._node(path)
+        if 'offset' not in node:  # appended earlier in this run
+            return node['_data']
+        start = int(node['offset'])
+        return self.body[start:start + node['size']]
+
+    def write(self, path, data):
+        node = self._node(path, create=True)
+        if node.get('unpacked'):
+            raise PatchError('%s is stored outside app.asar' % path)
+        node.pop('offset', None)
+        node['_data'] = data
+        node['size'] = len(data)
+        node['integrity'] = {
+            'algorithm': 'SHA256',
+            'hash': hashlib.sha256(data).hexdigest(),
+            'blockSize': self.BLOCK,
+            'blocks': [hashlib.sha256(data[i:i + self.BLOCK]).hexdigest()
+                       for i in range(0, max(len(data), 1), self.BLOCK)],
+        }
+
+    def fix_integrity(self):
+        """Refresh checksums of files that in-place patches changed."""
+        def walk(node, prefix):
+            for name, child in node.get('files', {}).items():
+                path = prefix + name
+                if 'files' in child:
+                    walk(child, path + '/')
+                elif 'offset' in child and child.get('integrity'):
+                    data = self.read(path)
+                    if hashlib.sha256(data).hexdigest() != child['integrity']['hash']:
+                        self.write(path, data)
+        walk(self.header, '')
+
+    def build(self):
+        tail = []
+        pos = len(self.body)
+
+        def place(node):
+            nonlocal pos
+            for child in node.get('files', {}).values():
+                if 'files' in child:
+                    place(child)
+                elif '_data' in child:
+                    data = child.pop('_data')
+                    child['offset'] = str(pos)
+                    tail.append(data)
+                    pos += len(data)
+        place(self.header)
+
+        js = json.dumps(self.header, separators=(',', ':'), ensure_ascii=False).encode('utf-8')
+        padded = js + b'\0' * (-len(js) % 4)
+        header_pickle = struct.pack('<II', 4 + len(padded), len(js)) + padded
+        size_pickle = struct.pack('<II', 4, len(header_pickle))
+        return b''.join([size_pickle, header_pickle, self.body] + tail)
+
+
+COOP_MARKER = b'/*rlcareer-coop*/'
+
+
+def is_patched(data):
+    text = data.decode('latin-1')
+    return any(p[2] in text for p in PATCHES) or COOP_MARKER in data
+
+
+def add_coop(archive):
+    """Add the co-op module (coop/ in this repo) and hook it into the app."""
+    src = os.path.join(HERE, 'coop')
+    for name in sorted(os.listdir(src)):
+        full = os.path.join(src, name)
+        if os.path.isfile(full):
+            with open(full, 'rb') as f:
+                # UI files sit next to the app's own renderer files (same origin for its CSP)
+                dest = 'renderer/' + name if name.startswith('coop-ui') else 'coop/' + name
+                archive.write(dest, f.read())
+
+    # main process: runs inside main.js so it can reach the career (state, engine, win...)
+    main = archive.read('main.js')
+    main += (b'\n;' + COOP_MARKER + b'try{require("./coop/main.js")({app,ipcMain,engine,'
+             b'getState:()=>state,setState:v=>{state=v},saveState:()=>saveState(),snapshot:()=>snapshot(),'
+             b'getWin:()=>win})}catch(e){console.error("[coop] failed to start",e)}\n')
+    archive.write('main.js', main)
+
+    # preload: a small bridge for the co-op UI
+    preload = archive.read('preload.js')
+    preload += (b'\n;' + COOP_MARKER + b'require("electron").contextBridge.exposeInMainWorld("rlcCoop",'
+                b'{call:(n,a)=>require("electron").ipcRenderer.invoke("coop:"+n,a),'
+                b'on:f=>require("electron").ipcRenderer.on("coop:event",(e,d)=>f(d))});\n')
+    archive.write('preload.js', preload)
+
+    # renderer: load the co-op UI after the app
+    html = archive.read('renderer/index.html')
+    anchor = b'<script src="version-label.js"></script>'
+    if html.count(anchor) != 1:
+        raise PatchError('renderer/index.html has changed; co-op UI cannot be added')
+    html = html.replace(anchor, anchor + b'\n  <link rel="stylesheet" href="coop-ui.css" />'
+                                         b'\n  <script src="coop-ui.js"></script>')
+    archive.write('renderer/index.html', html)
+
+
+FILE_PATCHES = [
+    ('coop', 'Online co-op career (login, shared career, Teammates tab)', add_coop),
+]
+
+
 PATCHES = [
     ('sim-best-grade',
      'Simulating a drill gives your best grade from played runs on that drill map',
@@ -110,28 +251,40 @@ def main(argv):
 
         with open(asar, 'rb') as f:
             data = f.read()
-        text = data.decode('latin-1')  # byte-for-byte round trip
 
-        todo = [p for p in PATCHES if p[2] not in text]
-        for pid, desc, marker, _ in PATCHES:
-            print('  [%s] %s: %s' % ('already applied' if marker in text else 'applying', pid, desc))
-        if not todo:
-            print('Everything is already patched.')
-            return 0
-
-        if not any(p[2] in text for p in PATCHES):
-            # unpatched file (fresh install or just updated): keep it as the backup
+        # Always rebuild from the untouched original, so re-running picks up new patch versions.
+        if is_patched(data):
+            if not os.path.isfile(bak):
+                raise PatchError('app.asar is patched but app.asar.bak is missing; reinstall RL Career Hub')
+            with open(bak, 'rb') as f:
+                data = f.read()
+            if is_patched(data):
+                raise PatchError('app.asar.bak is not an original file; reinstall RL Career Hub')
+        else:
+            # fresh install or just updated: this is the new original
             shutil.copyfile(asar, bak)
             print('Backed up original to app.asar.bak')
 
-        for pid, desc, marker, apply in todo:
+        text = data.decode('latin-1')  # byte-for-byte round trip
+        for pid, desc, marker, apply in PATCHES:
+            print('  applying %s: %s' % (pid, desc))
             new_text = apply(text)
             if len(new_text) != len(text) or marker not in new_text:
                 raise PatchError('%s produced a bad result' % pid)
             text = new_text
+        data = text.encode('latin-1')
 
-        with open(asar, 'r+b') as f:
-            f.write(text.encode('latin-1'))
+        archive = Asar(data)
+        archive.fix_integrity()
+        for pid, desc, apply in FILE_PATCHES:
+            print('  applying %s: %s' % (pid, desc))
+            apply(archive)
+        data = archive.build()
+
+        tmp = asar + '.tmp'
+        with open(tmp, 'wb') as f:
+            f.write(data)
+        os.replace(tmp, asar)
         print('Done. Start RL Career Hub as normal.')
         return 0
     except PatchError as e:

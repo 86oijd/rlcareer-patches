@@ -1,0 +1,15 @@
+.coop-fab {
+  position: fixed; right: 16px; bottom: 16px; z-index: 9000;
+  padding: 8px 14px; border: 0; border-radius: 999px; cursor: pointer;
+  background: #2f7cf6; color: #fff; font: 600 13px/1 system-ui, sans-serif;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .35);
+}
+.coop-fab:hover { background: #1f68dc; }
+.coop-panel {
+  position: fixed; right: 16px; bottom: 60px; z-index: 9000; width: 320px;
+  padding: 14px 16px; border-radius: 10px; background: #15181f; color: #e8ebf1;
+  font: 13px/1.45 system-ui, sans-serif; box-shadow: 0 8px 28px rgba(0, 0, 0, .5);
+}
+.coop-panel h3 { margin: 0 0 6px; font-size: 15px; }
+.coop-panel p { margin: 0; }
+.coop-panel.hidden { display: none; }
