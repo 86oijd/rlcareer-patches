@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const PORT = Number(process.env.RLC_COOP_PORT) || 47823; // the env var is for tests
 const MAX_PLAYERS = 3;
 
@@ -48,7 +48,7 @@ const NOT_FOR_FRIENDS = new Set([
   'new-career', 'load-save', 'close-career', 'delete-save', 'edit-save', 'quit-hub',
   ...FRIEND_LOCAL,
 ]);
-const NOT_YET = 'Playing matches and drills in Rocket League is host-only in co-op for now. You can simulate them.';
+const NOT_YET = 'Playing matches in Rocket League is host-only in co-op for now. You can simulate them.';
 
 const raw = new Map();     // channel -> the app's own handler
 let hub = null;            // accessors into main.js (see startCoop)
@@ -134,6 +134,23 @@ const swap = {
     swap.apply(state, c.members[key].fields);
     c.members[key].fields = null;
     c.active = key;
+    swap.mentions(state);
+  },
+  // Shared posts @-ing a player are notifications for that player only, whoever was active when
+  // the post was made.
+  mentions(state) {
+    const me = state.userPlayerId;
+    const soc = state.social;
+    if (!soc) return;
+    for (const list of [soc.posts, soc.archive]) {
+      if (!Array.isArray(list)) continue;
+      for (const p of list) {
+        if (!p || p.targetId == null || !('mention' in p)) continue;
+        const mine = p.targetId === me;
+        if (mine && !p.mention && p.seen === undefined) p.seen = false;
+        p.mention = mine;
+      }
+    }
   },
   // Personal data of any member, wherever it currently lives.
   fieldsOf(state, key) {
@@ -161,6 +178,18 @@ function exclusive(fn) {
   return run;
 }
 
+// Every co-op player's own picture (their social avatar) on their player's face, for everyone.
+function withFaces(value, state) {
+  if (!value || typeof value !== 'object' || !value.photoById || !state || !state.coop) return value;
+  const c = state.coop;
+  const extra = {};
+  for (const [k, m] of Object.entries(c.members)) {
+    const prof = k === c.active ? state.profile : m.fields && m.fields.profile;
+    if (prof && prof.avatar) extra[m.playerId] = { src: prof.avatar, x: 50, y: 50 };
+  }
+  return Object.keys(extra).length ? { ...value, photoById: { ...value.photoById, ...extra } } : value;
+}
+
 async function runAs(key, channel, event, args) {
   const fn = raw.get(channel);
   if (!fn) throw new Error('unknown request ' + channel);
@@ -168,9 +197,11 @@ async function runAs(key, channel, event, args) {
     const state = hub.getState();
     const c = state && state.coop;
     const hostKey = c && c.host;
-    if (c) swap.to(state, key || hostKey);
+    if (c) { swap.to(state, key || hostKey); swap.mentions(state); }
     try {
-      return await fn(event, ...args);
+      const value = withFaces(await fn(event, ...args), hub.getState());
+      // a friend's reply shares objects with the live career, which is about to switch back to the host
+      return key && key !== hostKey && value && typeof value === 'object' ? JSON.parse(JSON.stringify(value)) : value;
     } finally {
       const now = hub.getState();
       if (now && now.coop && now.coop.active !== now.coop.host) {
@@ -190,6 +221,11 @@ async function dispatch(channel, event, args) {
   if (client.ws && client.ready) {
     if (FRIEND_LEAVES.has(channel)) { client.leave('You left the co-op career.'); return raw.get(channel)(event, ...args); }
     if (FRIEND_LOCAL.has(channel)) return raw.get(channel)(event, ...args);
+    if (channel === 'start-drill') return client.startDrill(event, args);
+    if (channel === 'stop-drill') {
+      try { await raw.get('stop-drill')(event, ...args); } catch (_) {}
+      return client.call('get-state', []);
+    }
     if (NOT_FOR_FRIENDS.has(channel)) return { ...(await client.call('get-state', [])), ok: false, error: NOT_YET };
     return client.call(channel, args);
   }
@@ -325,6 +361,18 @@ const host = {
       }
 
       if (!me) return;
+      if (msg.t === 'call' && (msg.ch === 'coop:drill-state' || msg.ch === 'coop:drill-session')) {
+        let reply;
+        try {
+          const value = msg.ch === 'coop:drill-state' ? await this.drillState(me) : await this.drillSession(me, (msg.args || [])[0]);
+          reply = { t: 'res', id: msg.id, ok: true, value };
+        } catch (e) {
+          reply = { t: 'res', id: msg.id, ok: false, error: e.message || String(e) };
+        }
+        this.send(ws, reply);
+        if (msg.ch === 'coop:drill-session') { this.broadcastChanged(me); refreshUi(); }
+        return;
+      }
       if (msg.t === 'call') {
         let reply;
         try {
@@ -340,6 +388,40 @@ const host = {
         return;
       }
       if (msg.t === 'status') return this.send(ws, { t: 'res', id: msg.id, ok: true, value: view(state, me) });
+    });
+  },
+
+  // A copy of a friend's career as they see it, for a drill on their own PC.
+  drillState(key) {
+    return exclusive(() => {
+      const state = hub.getState();
+      swap.to(state, key);
+      try {
+        const copy = { ...state };
+        delete copy.coop;
+        copy.pendingMatch = null; // the host's match doesn't stop a friend training
+        return JSON.parse(JSON.stringify(copy));
+      } finally {
+        swap.to(state, state.coop.host);
+      }
+    });
+  },
+
+  // A drill a friend finished on their PC: put it in their career here.
+  drillSession(key, session) {
+    if (!session || typeof session !== 'object') throw new Error('No drill result.');
+    return exclusive(() => {
+      const state = hub.getState();
+      swap.to(state, key);
+      let result;
+      try {
+        result = hub.engine.applyDrillSession(state, session);
+      } finally {
+        swap.to(state, state.coop.host);
+      }
+      hub.saveState();
+      log('drill from', key, JSON.stringify(result && result.grade || null));
+      return { ok: true };
     });
   },
 
@@ -500,6 +582,38 @@ const client = {
 
   send(msg) { try { this.ws.send(pack(msg)); } catch (_) {} },
 
+  // Training on the friend's own PC: the app's drill runs against a copy of their career, and the
+  // finished drill is sent to the host, where it goes into the shared career.
+  async startDrill(event, args) {
+    let copy;
+    try { copy = await this.request('call', 'coop:drill-state', []); } catch (e) {
+      return { ...(await this.call('get-state', [])), ok: false, error: 'Could not get your career from the host: ' + e.message };
+    }
+    global.rlcCoopNoSave = true;
+    hub.setState(copy);
+    global.rlcCoopSession = session => {
+      let result = null;
+      try { result = hub.engine.applyDrillSession(hub.getState(), session); } catch (e) { log('local drill result failed', e.message); }
+      this.request('call', 'coop:drill-session', [session]).then(() => refreshUi(), e => log('drill result not sent', e.message));
+      return result;
+    };
+    let r;
+    try { r = await raw.get('start-drill')(event, ...args); } catch (e) { r = { ok: false, error: e.message }; }
+    const g = await this.call('get-state', []);
+    return { ...r, ...g, ok: !!r && r.ok !== false, error: r && r.error };
+  },
+
+  // While a drill copy is loaded here, replies from the host carry this PC's drill status.
+  localDrills(value) {
+    if (!value || typeof value !== 'object' || !('career' in value)) return value;
+    // the host's match is the host's: it doesn't put this PC on the match screen
+    if (value.career && value.career.pendingMatch != null) {
+      value = { ...value, career: { ...value.career, pendingMatch: null }, matchStatus: null, hostInMatch: true };
+    }
+    if (!global.rlcCoopNoSave) return value;
+    try { return { ...value, drills: hub.snapshot().drills }; } catch (_) { return value; }
+  },
+
   // The game's club picker, showing the host's league: its region and its clubs as they are now.
   async clubs(event, args) {
     const f = this.profileForm;
@@ -545,7 +659,7 @@ const client = {
       this.send({ t, id, ch, args });
     });
   },
-  call(ch, args) { return this.request('call', ch, args); },
+  async call(ch, args) { return this.localDrills(await this.request('call', ch, args)); },
 
   // Rebuild the full career from the parts that changed plus the ones kept from earlier replies.
   parts: {},
@@ -562,6 +676,7 @@ const client = {
     for (const w of this.waiting.values()) { clearTimeout(w.timer); w.reject(new Error('Disconnected from the host.')); }
     this.waiting.clear();
     this.ws = null; this.ready = false; this.name = null; this.parts = {}; this.profileForm = null;
+    if (global.rlcCoopNoSave && hub) { hub.setState(null); global.rlcCoopNoSave = false; global.rlcCoopSession = null; }
   },
 
   leave(reason) {

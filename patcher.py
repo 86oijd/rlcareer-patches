@@ -261,6 +261,15 @@ def add_coop(archive):
         raise PatchError('main.js has changed; co-op cannot be added')
     main = (strict + COOP_MARKER + b'require("./coop/main.js").early(require("electron").ipcMain);'
             + main[len(strict):])
+    # a friend's drill runs on their own PC with a copy of their career: the result goes to the
+    # host (rlcCoopSession) and the copy is never saved on the friend's PC (rlcCoopNoSave)
+    m = re.search(rb"'onSession':(\w+)=>\{if\(!state\)return null;", main)
+    s = re.search(rb"function saveState\(\)\{(?:const \w+=\w+;)?if\(!state\)return;", main)
+    if not m or not s or len(re.findall(rb"function saveState\(\)\{", main)) != 1:
+        raise PatchError('main.js drills/saving have changed; co-op cannot be added')
+    main = main[:m.end()] + b'if(global.rlcCoopSession)return global.rlcCoopSession(' + m.group(1) + b');' + main[m.end():]
+    s = re.search(rb"function saveState\(\)\{(?:const \w+=\w+;)?if\(!state\)return;", main)
+    main = main[:s.end()] + b'if(global.rlcCoopNoSave)return;' + main[s.end():]
     main += (b'\n;' + COOP_MARKER + b'try{require("./coop/main.js")({app,ipcMain,engine,'
              b'getState:()=>state,setState:v=>{state=v},saveState:()=>saveState(),snapshot:()=>snapshot(),'
              b'getWin:()=>win,getSave:()=>({id:saveId,name:saveName}),'

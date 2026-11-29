@@ -135,7 +135,7 @@
 
     if (s.role === 'friend') {
       section.append(
-        el('p', 'doc-intro', 'Connected to ' + s.hostAddress + ' as ' + s.name + '. Everything you do is saved on the host\'s PC. Playing matches and drills in Rocket League is host-only for now; simulate them instead.'));
+        el('p', 'doc-intro', 'Connected to ' + s.hostAddress + ' as ' + s.name + '. Everything you do is saved on the host\'s PC. Drills run in Rocket League on your own PC. Playing matches in Rocket League is host-only for now; simulate them instead.'));
       const r = el('div', 'btnrow coop-actions');
       r.append(button('Leave co-op', () => act(() => window.rlcCoop.call('leave')), 'ghost'));
       section.append(r);

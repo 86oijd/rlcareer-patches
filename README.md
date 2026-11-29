@@ -34,7 +34,7 @@ The career lives on the **host's PC**. Friends connect to it over **Hamachi**. Y
 
 **Good to know:**
 - Each day that passes pays everyone's wages and runs everyone's weekly drill (with `auto-train`), not just the person who clicked.
-- Playing matches and drills in Rocket League is host-only for now. Friends can simulate theirs. Playing matches together over LAN comes next.
+- Friends play their drills in Rocket League on their own PC; the result goes into the shared career. Playing matches in Rocket League is host-only for now (friends can simulate theirs). Playing matches together over LAN comes next.
 - The **CO-OP** tab (after Setup) shows every player's rating, money, wage, trust, contract, drills and season stats.
 - Your username and password only work for that host's career.
 
