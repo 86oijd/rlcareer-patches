@@ -1,30 +1,576 @@
 'use strict';
-// RL Career Hub co-op: main-process side. Loaded from the end of the app's main.js with
-// accessors to the live career, so it can read and change it like the app itself does.
+// RL Career Hub co-op: main-process side.
+//
+// One PC hosts the career (the save stays on that PC). Friends connect to it over Hamachi
+// (a WebSocket on PORT, no port forwarding) and log in with a username and password.
+// The host's app runs everything: a friend's app sends each of its app requests to the host,
+// which swaps that friend's personal data (wallet, inbox, drills, contract, ...) into the
+// career, runs the app's own handler, and swaps back. The league, team and social feed are shared.
+const crypto = require('crypto');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const zlib = require('zlib');
 
-const VERSION = '0.1.0';
+const VERSION = '0.2.0';
+const PORT = 47823;
+const MAX_PLAYERS = 3;
 
-module.exports = function startCoop(hub) {
-  const { app, ipcMain } = hub;
+// Career fields that belong to one player. Everything else in the career is shared.
+const PER_USER = [
+  'userPlayerId', 'userTeamId', 'inbox', 'trust', 'wallet', 'drillsOwned', 'salaryMonth', 'objectives',
+  'duels', 'profile', 'careerMove', 'careerChat', 'careerContract', 'standing', 'profileBoost', 'agent',
+  'drillMaps', 'drills', 'drillWeek', 'drillLog', 'wagesCovered', 'coach', 'ledger', 'notes', 'dms',
+  'creators', 'mediaOffers', 'seasonReview', 'bets', 'requestMoves', 'carSwitch', 'boardPressure', 'managerPast',
+];
+// Inside state.social only these are shared; the rest (follows, likes, payouts...) are per player.
+const SOCIAL_SHARED = new Set(['posts', 'archive', 'seeded']);
+
+// Requests that only read. Anything else is treated as a change: saved and pushed to everyone.
+const READ_ONLY = new Set([
+  'get-state', 'post-lines', 'get-season-history', 'contract-info', 'view-profile', 'locker-items',
+  'list-saves', 'list-clubs', 'worlds-list', 'beta-info', 'discord-status', 'rl-platforms', 'drill-map',
+]);
+// Handled on the friend's own PC, never sent to the host.
+const FRIEND_LOCAL = new Set([
+  'set-language', 'set-career-dark', 'pick-profile-image', 'quit-hub', 'list-saves', 'edit-save', 'delete-save',
+  'list-clubs', 'worlds-list', 'world-create', 'world-open', 'world-save', 'world-add-art', 'world-delete',
+  'world-export', 'world-import', 'copy-diagnostics', 'nexto-credit', 'rl-platforms', 'set-rl-platform',
+  'pick-rl-exe', 'clear-rl-exe', 'discord-status', 'set-discord-presence', 'run-doctor', 'repair-bakkesmod',
+  'open-steam-rl', 'install-bots', 'beta-info', 'beta-update-check', 'beta-update-install', 'open-replays',
+  'set-replays', 'replay-to-game',
+]);
+// Leaving the shared career on the friend's side.
+const FRIEND_LEAVES = new Set(['load-save', 'new-career', 'close-career']);
+// Things that launch Rocket League or change the save file: the host does them, friends can't (yet).
+const NOT_FOR_FRIENDS = new Set([
+  'play-match', 'cancel-play', 'start-drill', 'stop-drill', 'reset-career', 'start-next-season',
+  'new-career', 'load-save', 'close-career', 'delete-save', 'edit-save', 'quit-hub',
+  ...FRIEND_LOCAL,
+]);
+const NOT_YET = 'Playing matches and drills in Rocket League is host-only in co-op for now. You can simulate them.';
+
+const raw = new Map();     // channel -> the app's own handler
+let hub = null;            // accessors into main.js (see startCoop)
+let log = () => {};
+
+// --------------------------------------------------------------------------- early hook
+// Runs at the very top of main.js, before the app registers its handlers, so every request
+// goes through dispatch() and we keep the app's own handler functions.
+function early(ipcMain) {
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, fn) => {
+    if (typeof channel === 'string' && channel.startsWith('coop:')) return handle(channel, fn);
+    raw.set(channel, fn);
+    return handle(channel, (event, ...args) => dispatch(channel, event, args));
+  };
+}
+
+// --------------------------------------------------------------------------- helpers
+const pack = obj => zlib.gzipSync(Buffer.from(JSON.stringify(obj)), { level: 3 });
+const unpack = buf => JSON.parse(zlib.gunzipSync(buf).toString('utf8'));
+const keyOf = name => String(name || '').trim().toLowerCase();
+
+function hashPass(pass, salt) {
+  salt = salt || crypto.randomBytes(16).toString('hex');
+  return { salt, hash: crypto.scryptSync(String(pass), salt, 32).toString('hex') };
+}
+function passOk(auth, pass) {
+  if (!auth) return false;
+  const a = Buffer.from(hashPass(pass, auth.salt).hash, 'hex');
+  const b = Buffer.from(auth.hash, 'hex');
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function lanAddresses() {
+  const out = [];
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const a of list || []) {
+      if (a.family !== 'IPv4' && a.family !== 4) continue;
+      if (a.internal) continue;
+      out.push({ address: a.address, hamachi: /hamachi/i.test(name) || a.address.startsWith('25.'), name });
+    }
+  }
+  return out.sort((x, y) => y.hamachi - x.hamachi);
+}
+
+function notifyUi(data) {
+  const win = hub && hub.getWin();
+  if (win && !win.isDestroyed()) win.webContents.send('coop:event', data || { type: 'status' });
+}
+function refreshUi() {
+  const win = hub && hub.getWin();
+  if (win && !win.isDestroyed()) sendRaw(win.webContents, 'career-updated', {});
+}
+// webContents.send without our own broadcast wrapper (see host.start)
+function sendRaw(wc, ch, data) { (wc.__coopSend || wc.send).call(wc, ch, data); }
+
+function fakeEvent() {
+  return { sender: { id: -1, send() {}, isDestroyed: () => false }, senderFrame: null, returnValue: null };
+}
+
+// --------------------------------------------------------------------------- per-player data swap
+const swap = {
+  capture(state) {
+    const f = {};
+    for (const k of PER_USER) if (k in state) f[k] = state[k];
+    const social = {};
+    if (state.social) for (const k of Object.keys(state.social)) if (!SOCIAL_SHARED.has(k)) social[k] = state.social[k];
+    f.__social = social;
+    return f;
+  },
+  apply(state, f) {
+    for (const k of PER_USER) { if (k in f) state[k] = f[k]; else delete state[k]; }
+    if (state.social) {
+      for (const k of Object.keys(state.social)) if (!SOCIAL_SHARED.has(k)) delete state.social[k];
+      Object.assign(state.social, f.__social || {});
+    }
+  },
+  // Put member `key`'s personal data at the top level of the career (where the app reads "you").
+  to(state, key) {
+    const c = state && state.coop;
+    if (!c || !c.members[key] || c.active === key) return;
+    c.members[c.active].fields = swap.capture(state);
+    swap.apply(state, c.members[key].fields);
+    c.members[key].fields = null;
+    c.active = key;
+  },
+  // Personal data of any member, wherever it currently lives.
+  fieldsOf(state, key) {
+    const c = state.coop;
+    return c.active === key ? swap.capture(state) : c.members[key].fields;
+  },
+};
+
+// Blank social data for a new player, shaped like the host's.
+function blankSocial(social) {
+  const out = {};
+  for (const [k, v] of Object.entries(social || {})) {
+    if (SOCIAL_SHARED.has(k)) continue;
+    out[k] = Array.isArray(v) ? [] : v && typeof v === 'object' ? {} : typeof v === 'number' ? 0 : null;
+  }
+  return out;
+}
+
+// --------------------------------------------------------------------------- serialising requests
+// Every request (the host's own and friends') runs one at a time, so a swap is never interleaved.
+let queue = Promise.resolve();
+function exclusive(fn) {
+  const run = queue.then(fn, fn);
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function runAs(key, channel, event, args) {
+  const fn = raw.get(channel);
+  if (!fn) throw new Error('unknown request ' + channel);
+  return exclusive(async () => {
+    const state = hub.getState();
+    const c = state && state.coop;
+    const hostKey = c && c.host;
+    if (c) swap.to(state, key || hostKey);
+    try {
+      return await fn(event, ...args);
+    } finally {
+      const now = hub.getState();
+      if (now && now.coop && now.coop.active !== now.coop.host) {
+        swap.to(now, now.coop.host);
+        if (key && key !== hostKey && !READ_ONLY.has(channel)) hub.saveState(); // keep the file in the host's shape
+      }
+    }
+  });
+}
+
+// --------------------------------------------------------------------------- dispatch
+async function dispatch(channel, event, args) {
+  if (client.ws && client.ready) {
+    if (FRIEND_LEAVES.has(channel)) { client.leave('You left the co-op career.'); return raw.get(channel)(event, ...args); }
+    if (FRIEND_LOCAL.has(channel)) return raw.get(channel)(event, ...args);
+    if (NOT_FOR_FRIENDS.has(channel)) return { ...(await client.call('get-state', [])), ok: false, error: NOT_YET };
+    return client.call(channel, args);
+  }
+  const state = hub && hub.getState();
+  if (host.server && state !== host.state) host.stop('The career was closed.');
+  if (state && state.coop) {
+    const result = await runAs(null, channel, event, args);
+    if (host.server && !READ_ONLY.has(channel)) host.broadcastChanged(null);
+    return result;
+  }
+  return raw.get(channel)(event, ...args);
+}
+
+// --------------------------------------------------------------------------- host
+const host = {
+  server: null,
+  state: null,
+  sockets: new Map(), // ws -> member key (null until logged in)
+
+  start(username, password) {
+    const state = hub.getState();
+    if (!state) return { ok: false, error: 'Load your career first.' };
+    if (!hub.engine.isPlayerCareer(state)) return { ok: false, error: 'Co-op needs a player career.' };
+    const key = keyOf(username);
+    if (!key || !password) return { ok: false, error: 'Enter a username and password.' };
+    if (!state.coop) {
+      const me = hub.engine.playerById(state, state.userPlayerId);
+      state.coop = {
+        v: 1, host: key, active: key,
+        members: { [key]: { name: String(username).trim(), playerId: state.userPlayerId, auth: hashPass(password), fields: null, joined: state.currentDate } },
+      };
+      if (me) me.isUser = true;
+      hub.saveState();
+    } else if (state.coop.host !== key || !passOk(state.coop.members[key].auth, password)) {
+      return { ok: false, error: 'This career is already set up for co-op by another username, or the password is wrong.' };
+    }
+    if (this.server) return { ok: true };
+
+    const { WebSocketServer } = require('ws');
+    try {
+      this.server = new WebSocketServer({ port: PORT, maxPayload: 64 * 1024 * 1024 });
+    } catch (e) {
+      return { ok: false, error: 'Could not start hosting: ' + e.message };
+    }
+    this.state = state;
+    this.server.on('error', e => { log('server error', e.message); this.stop('Hosting stopped: ' + e.message); });
+    this.server.on('connection', ws => this.accept(ws));
+
+    // Tell friends when the career changes outside a request (e.g. a match result comes in).
+    const wc = hub.getWin() && hub.getWin().webContents;
+    if (wc && !wc.__coopSend) {
+      wc.__coopSend = wc.send;
+      wc.send = (ch, ...a) => {
+        wc.__coopSend.call(wc, ch, ...a);
+        if (ch === 'career-updated' || ch === 'match-recorded') host.broadcastChanged(null);
+      };
+    }
+    log('hosting on', PORT);
+    notifyUi();
+    return { ok: true };
+  },
+
+  stop(reason) {
+    if (!this.server) return;
+    for (const ws of this.sockets.keys()) { try { ws.send(pack({ t: 'bye', reason })); ws.close(); } catch (_) {} }
+    this.sockets.clear();
+    this.server.close();
+    this.server = null;
+    this.state = null;
+    log('hosting stopped', reason || '');
+    notifyUi();
+  },
+
+  send(ws, msg) { try { ws.send(pack(msg)); } catch (_) {} },
+
+  broadcastChanged(exceptKey) {
+    for (const [ws, key] of this.sockets) if (key && key !== exceptKey) this.send(ws, { t: 'changed' });
+  },
+
+  online() { return [...new Set([...this.sockets.values()].filter(Boolean))]; },
+
+  accept(ws) {
+    this.sockets.set(ws, null);
+    const sent = new Map(); // career part -> JSON last sent to this friend (only changes are sent again)
+    let pending = null; // new member waiting to pick a player
+    const alive = setInterval(() => { try { ws.ping(); } catch (_) {} }, 20000);
+    ws.on('close', () => { clearInterval(alive); this.sockets.delete(ws); notifyUi(); this.broadcastChanged(null); });
+    ws.on('error', () => {});
+    ws.on('message', async data => {
+      let msg;
+      try { msg = unpack(data); } catch (_) { return; }
+      const state = this.state;
+      const c = state && state.coop;
+      if (!c) return this.send(ws, { t: 'bye', reason: 'The host closed the career.' });
+      const me = this.sockets.get(ws);
+
+      if (msg.t === 'login') {
+        const key = keyOf(msg.user);
+        if (!key || !msg.pass) return this.send(ws, { t: 'login-fail', error: 'Enter a username and password.' });
+        if (msg.version && msg.version !== VERSION) {
+          return this.send(ws, { t: 'login-fail', error: 'Co-op versions differ (host ' + VERSION + ', you ' + msg.version + '). Everyone should run the latest patch.bat.' });
+        }
+        const m = c.members[key];
+        if (m) {
+          if (!passOk(m.auth, msg.pass)) return this.send(ws, { t: 'login-fail', error: 'Wrong password for ' + m.name + '.' });
+          if (key === c.host) return this.send(ws, { t: 'login-fail', error: 'That is the host\'s username.' });
+          if (this.online().includes(key)) return this.send(ws, { t: 'login-fail', error: m.name + ' is already connected.' });
+          this.sockets.set(ws, key);
+          this.send(ws, { t: 'login-ok', name: m.name });
+          notifyUi(); this.broadcastChanged(key);
+          return;
+        }
+        if (Object.keys(c.members).length >= MAX_PLAYERS) return this.send(ws, { t: 'login-fail', error: 'This career already has ' + MAX_PLAYERS + ' players.' });
+        pending = { key, name: String(msg.user).trim(), auth: hashPass(msg.pass) };
+        return this.send(ws, { t: 'pick', choices: this.choices() });
+      }
+
+      if (msg.t === 'pick' && pending) {
+        const ok = await exclusive(() => this.addMember(pending, Number(msg.playerId)));
+        if (!ok) return this.send(ws, { t: 'pick', choices: this.choices(), error: 'Pick one of these players.' });
+        this.sockets.set(ws, pending.key);
+        this.send(ws, { t: 'login-ok', name: pending.name });
+        pending = null;
+        notifyUi(); refreshUi(); this.broadcastChanged(this.sockets.get(ws));
+        return;
+      }
+
+      if (!me) return;
+      if (msg.t === 'call') {
+        let reply;
+        try {
+          if (NOT_FOR_FRIENDS.has(msg.ch)) throw new Error(NOT_YET);
+          let value = await runAs(me, msg.ch, fakeEvent(), Array.isArray(msg.args) ? msg.args : []);
+          if (value && value.career && typeof value.career === 'object') value = { ...value, career: delta(value.career, sent) };
+          reply = { t: 'res', id: msg.id, ok: true, value };
+        } catch (e) {
+          reply = { t: 'res', id: msg.id, ok: false, error: e.message || String(e) };
+        }
+        this.send(ws, reply);
+        if (!READ_ONLY.has(msg.ch)) { this.broadcastChanged(me); refreshUi(); }
+        return;
+      }
+      if (msg.t === 'status') return this.send(ws, { t: 'res', id: msg.id, ok: true, value: view(state, me) });
+    });
+  },
+
+  // Teammates a new friend can take over: on the host's team, not already someone's.
+  choices() {
+    const state = this.state;
+    const team = hub.engine.teamById(state, state.userTeamId);
+    return (team ? team.playerIds : [])
+      .map(id => hub.engine.playerById(state, id))
+      .filter(p => p && !p.retired && !p.isUser)
+      .map(p => ({ id: p.id, name: p.name, rating: p.rating, age: p.age }));
+  },
+
+  addMember(pending, playerId) {
+    const state = this.state;
+    const c = state.coop;
+    if (!this.choices().some(p => p.id === playerId) || c.members[pending.key]) return false;
+    const hostFields = swap.capture(state);
+    const teamId = state.userTeamId;
+    // a fresh player career for the friend, on the same team
+    swap.apply(state, { __social: blankSocial(state.social) });
+    state.userPlayerId = playerId;
+    state.userTeamId = teamId;
+    const p = hub.engine.playerById(state, playerId);
+    p.isUser = true;
+    hub.engine.rlcInitMember(state);
+    c.members[pending.key] = { name: pending.name, playerId, auth: pending.auth, fields: swap.capture(state), joined: state.currentDate };
+    swap.apply(state, hostFields);
+    hub.saveState();
+    log('member joined', pending.name, 'as player', playerId);
+    return true;
+  },
+};
+
+// Only the top-level parts of the career that changed since the last reply to this friend.
+function delta(career, sent) {
+  const changed = {};
+  const keys = [];
+  for (const [k, v] of Object.entries(career)) {
+    if (k === 'coop' || v === undefined) continue;
+    keys.push(k);
+    const json = JSON.stringify(v);
+    if (sent.get(k) !== json) { sent.set(k, json); changed[k] = v; }
+  }
+  return { __delta: { keys, changed } };
+}
+
+// --------------------------------------------------------------------------- what the CO-OP tab shows
+function view(state, viewerKey) {
+  const c = state && state.coop;
+  if (!c) return { members: [] };
+  const e = hub.engine;
+  const online = new Set(host.server ? host.online() : []);
+  if (host.server) online.add(c.host);
+  const members = Object.entries(c.members).map(([key, m]) => {
+    const f = swap.fieldsOf(state, key) || {};
+    const p = e.playerById(state, f.userPlayerId != null ? f.userPlayerId : m.playerId) || {};
+    const team = e.teamById(state, p.teamId);
+    const week = f.drillWeek && f.drillWeek.key ? f.drillWeek : null;
+    return {
+      key, name: m.name, host: key === c.host, you: key === viewerKey, online: online.has(key),
+      player: { id: p.id, name: p.name, rating: p.rating, age: p.age, form: p.form, wage: p.wage, followers: p.followers,
+        team: team ? team.name : null, season: p.season || null },
+      balance: f.wallet ? f.wallet.balance : null,
+      trust: f.trust,
+      contract: f.careerContract || null,
+      agent: f.agent ? f.agent.tier : null,
+      coach: f.coach ? f.coach.tier : null,
+      verdict: f.standing ? f.standing.verdict : null,
+      drills: { owned: f.drillsOwned || [], week: week ? { kind: week.kind, done: !!week.done, grade: week.result ? week.result.grade : null } : null,
+        recent: (f.drillLog || []).slice(-5).reverse() },
+      unread: (f.inbox || []).filter(i => i && i.unread).length,
+    };
+  });
+  return { host: c.host, members };
+}
+
+// --------------------------------------------------------------------------- friend
+const client = {
+  ws: null, ready: false, address: null, name: null, nextId: 1, waiting: new Map(),
+
+  connect(address, user, pass) {
+    return new Promise(resolve => {
+      if (this.ws) this.leave();
+      const WebSocket = require('ws');
+      const url = 'ws://' + String(address).trim() + ':' + PORT;
+      let ws;
+      try { ws = new WebSocket(url, { handshakeTimeout: 8000, maxPayload: 64 * 1024 * 1024 }); } catch (e) {
+        return resolve({ ok: false, error: 'Bad address: ' + e.message });
+      }
+      this.ws = ws; this.address = String(address).trim();
+      let settled = false;
+      const done = r => { if (!settled) { settled = true; resolve(r); } };
+      ws.on('open', () => this.send({ t: 'login', user, pass, version: VERSION }));
+      ws.on('error', e => {
+        done({ ok: false, error: 'Could not reach ' + address + '. Check Hamachi is on, the host is hosting, and the address is right. (' + e.message + ')' });
+      });
+      ws.on('close', () => {
+        done({ ok: false, error: 'The host closed the connection.' });
+        if (this.ws !== ws) return; // an old connection
+        const was = this.ready;
+        this.reset();
+        if (was) { refreshUi(); notifyUi({ type: 'left', reason: 'Disconnected from the host.' }); }
+      });
+      ws.on('message', data => {
+        let msg;
+        try { msg = unpack(data); } catch (_) { return; }
+        if (this.ws !== ws) return;
+        if (msg.t === 'login-fail') { done({ ok: false, error: msg.error }); this.leave(); }
+        else if (msg.t === 'pick') done({ ok: true, pick: msg.choices, error: msg.error || null });
+        else if (msg.t === 'login-ok') {
+          this.ready = true; this.name = msg.name;
+          done({ ok: true, name: msg.name });
+          refreshUi(); notifyUi();
+        } else if (msg.t === 'res') {
+          const w = this.waiting.get(msg.id);
+          if (w) { this.waiting.delete(msg.id); clearTimeout(w.timer); msg.ok ? w.resolve(this.undelta(msg.value)) : w.reject(new Error(msg.error)); }
+        } else if (msg.t === 'changed') refreshUi();
+        else if (msg.t === 'bye') this.leave(msg.reason);
+      });
+    });
+  },
+
+  pick(playerId) {
+    return new Promise(resolve => {
+      const ws = this.ws;
+      if (!ws) return resolve({ ok: false, error: 'Not connected.' });
+      const handler = data => {
+        let msg;
+        try { msg = unpack(data); } catch (_) { return; }
+        if (msg.t === 'login-ok') { ws.off('message', handler); resolve({ ok: true, name: msg.name }); }
+        else if (msg.t === 'pick') { ws.off('message', handler); resolve({ ok: true, pick: msg.choices, error: msg.error }); }
+      };
+      ws.on('message', handler);
+      this.send({ t: 'pick', playerId });
+    });
+  },
+
+  send(msg) { try { this.ws.send(pack(msg)); } catch (_) {} },
+
+  request(t, ch, args) {
+    return new Promise((resolve, reject) => {
+      if (!this.ws || !this.ready) return reject(new Error('Not connected to the host.'));
+      const id = this.nextId++;
+      const timer = setTimeout(() => { this.waiting.delete(id); reject(new Error('The host did not answer.')); }, 60000);
+      this.waiting.set(id, { resolve, reject, timer });
+      this.send({ t, id, ch, args });
+    });
+  },
+  call(ch, args) { return this.request('call', ch, args); },
+
+  // Rebuild the full career from the parts that changed plus the ones kept from earlier replies.
+  parts: {},
+  undelta(value) {
+    const d = value && value.career && value.career.__delta;
+    if (!d) return value;
+    for (const [k, v] of Object.entries(d.changed)) this.parts[k] = v;
+    const career = {};
+    for (const k of d.keys) career[k] = this.parts[k];
+    return { ...value, career };
+  },
+
+  reset() {
+    for (const w of this.waiting.values()) { clearTimeout(w.timer); w.reject(new Error('Disconnected from the host.')); }
+    this.waiting.clear();
+    this.ws = null; this.ready = false; this.name = null; this.parts = {};
+  },
+
+  leave(reason) {
+    const ws = this.ws;
+    const was = this.ready;
+    this.reset();
+    if (ws) { try { ws.close(); } catch (_) {} }
+    if (was) { refreshUi(); notifyUi({ type: 'left', reason: reason || null }); }
+  },
+};
+
+// --------------------------------------------------------------------------- start
+function startCoop(h) {
+  hub = h;
+  const { app, ipcMain } = h;
   const logFile = path.join(app.getPath('userData'), 'coop.log');
-  const log = (...parts) => {
+  log = (...parts) => {
     const line = new Date().toISOString() + ' ' + parts.map(p => (typeof p === 'string' ? p : JSON.stringify(p))).join(' ');
     try { fs.appendFileSync(logFile, line + '\n'); } catch (_) {}
   };
+  log('co-op module', VERSION, 'loaded,', raw.size, 'app requests hooked');
 
-  log('co-op module', VERSION, 'loaded');
+  // Each day also runs the personal daily steps (payday, drills, trust, ...) for the other co-op players.
+  let inHook = false;
+  if (h.engine.rlcSetDailyHook) {
+    h.engine.rlcSetDailyHook((state, rand) => {
+      const c = state.coop;
+      if (!c || inHook) return;
+      inHook = true;
+      const active = c.active;
+      try {
+        for (const key of Object.keys(c.members)) {
+          if (key === active) continue;
+          swap.to(state, key);
+          try { h.engine.rlcMemberDaily(state, rand); } catch (e) { log('daily for', key, 'failed', e.message); }
+        }
+      } finally {
+        swap.to(state, active);
+        inHook = false;
+      }
+    });
+  }
 
-  // Basic health check used by the UI: proves main.js, preload and renderer hooks all work.
-  ipcMain.handle('coop:status', () => {
-    const state = hub.getState();
-    const me = state && state.players ? state.players.find(p => p.id === state.userPlayerId) : null;
+  ipcMain.handle('coop:status', async () => {
+    const state = h.getState();
+    const base = { version: VERSION, port: PORT, addresses: lanAddresses() };
+    if (client.ready) {
+      let v = { members: [] };
+      try { v = await client.request('status'); } catch (_) {}
+      return { ...base, role: 'friend', hostAddress: client.address, name: client.name, ...v };
+    }
+    const me = state && state.players ? h.engine.playerById(state, state.userPlayerId) : null;
     return {
-      version: VERSION,
+      ...base,
+      role: host.server ? 'host' : 'off',
       careerLoaded: !!state,
-      mode: state ? state.mode || null : null,
-      player: me ? { id: me.id, name: me.name, teamId: me.teamId } : null,
+      playerCareer: !!state && h.engine.isPlayerCareer(state),
+      coopCareer: !!(state && state.coop),
+      hostName: state && state.coop ? state.coop.members[state.coop.host].name : null,
+      player: me ? { id: me.id, name: me.name } : null,
+      ...(state && state.coop ? view(state, state.coop.host) : { members: [] }),
     };
   });
-};
+  ipcMain.handle('coop:host', (e, a) => exclusive(() => host.start(a && a.user, a && a.pass)));
+  ipcMain.handle('coop:stop', () => { host.stop('The host stopped hosting.'); return { ok: true }; });
+  ipcMain.handle('coop:join', (e, a) => {
+    if (host.server) return { ok: false, error: 'You are hosting. Stop hosting first.' };
+    return client.connect(a && a.address, a && a.user, a && a.pass);
+  });
+  ipcMain.handle('coop:pick', (e, a) => client.pick(a && a.playerId));
+  ipcMain.handle('coop:leave', () => { client.leave(); return { ok: true }; });
+
+  app.on('before-quit', () => { host.stop('The host closed RL Career Hub.'); client.leave(); });
+}
+
+module.exports = startCoop;
+module.exports.early = early;
+// for tests
+module.exports._internals = { swap, host, client, view, raw, dispatch, PER_USER };

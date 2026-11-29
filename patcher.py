@@ -178,6 +178,29 @@ def is_patched(data):
             or AUTO_TRAIN_MARKER.encode() in data)
 
 
+COOP_ENGINE_JS = r'''/*rlcareer-coop*/
+let rlcCoopDailyHook=null;
+// Personal daily steps for a co-op player who isn't the one currently playing.
+function rlcMemberDaily(s,rand){
+  const steps=[()=>settleBets(s),()=>processNotice(s),()=>processDms(s),()=>processPlatformPay(s),
+    ()=>processCareerBids(s),()=>processCareerChat(s),()=>driftTrust(s),()=>payday(s),()=>settleObjectives(s),
+    ()=>{if(typeof rlcAutoTrain==='function')rlcAutoTrain(s,rand);}];
+  for(const f of steps){try{f();}catch(e){}}
+}
+// A new co-op player's own career, like the start of a player career (keeps the player's rating).
+function rlcInitMember(s){
+  s.trust=TRUST_START;s.inbox=[];s.wallet={balance:0};s.drillsOwned=[];
+  s.salaryMonth=s.currentDate.slice(0,7);
+  const team=teamById(s,s.userTeamId);
+  pushInbox(s,{type:'welcome',title:tl('Welcome to {club}',{club:team?team.name:''}),body:welcomeBody(s,false)});
+  ensureObjectives(s);
+}
+module.exports.rlcMemberDaily=rlcMemberDaily;
+module.exports.rlcInitMember=rlcInitMember;
+module.exports.rlcSetDailyHook=f=>{rlcCoopDailyHook=f;};
+'''
+
+
 def add_coop(archive):
     """Add the co-op module (coop/ in this repo) and hook it into the app."""
     src = os.path.join(HERE, 'coop')
@@ -189,8 +212,26 @@ def add_coop(archive):
                 dest = 'renderer/' + name if name.startswith('coop-ui') else 'coop/' + name
                 archive.write(dest, f.read())
 
-    # main process: runs inside main.js so it can reach the career (state, engine, win...)
+    # engine: per-player daily steps for co-op teammates, and setting up a new teammate's career
+    js = archive.read('engine/league.js').decode('utf-8')
+    start = js.find('function processDailyEvents(')
+    m = re.compile(r"function processDailyEvents\((\w+),(\w+)\)").match(js, start)
+    end = js.find('settleObjectives(%s);}' % m.group(1), start) if m else -1
+    if start < 0 or js.count('function processDailyEvents(') != 1 or not m or end < 0:
+        raise PatchError('processDailyEvents() has changed; co-op cannot be added')
+    end += len('settleObjectives(%s);' % m.group(1))
+    js = js[:end] + 'if(rlcCoopDailyHook)rlcCoopDailyHook(%s,%s);' % (m.group(1), m.group(2)) + js[end:]
+    js += '\n;' + COOP_ENGINE_JS
+    archive.write('engine/league.js', js.encode('utf-8'))
+
+    # main process: a hook at the very top (before the app registers its requests) and one at the
+    # end, which runs inside main.js so it can reach the career (state, engine, win...)
     main = archive.read('main.js')
+    strict = b"'use strict';"
+    if not main.startswith(strict):
+        raise PatchError('main.js has changed; co-op cannot be added')
+    main = (strict + COOP_MARKER + b'require("./coop/main.js").early(require("electron").ipcMain);'
+            + main[len(strict):])
     main += (b'\n;' + COOP_MARKER + b'try{require("./coop/main.js")({app,ipcMain,engine,'
              b'getState:()=>state,setState:v=>{state=v},saveState:()=>saveState(),snapshot:()=>snapshot(),'
              b'getWin:()=>win})}catch(e){console.error("[coop] failed to start",e)}\n')
