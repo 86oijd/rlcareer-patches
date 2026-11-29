@@ -159,7 +159,9 @@
   document.body.appendChild(page);
 
   function ensureTab() {
-    const setup = document.querySelector('[data-action="tab"][data-tab="setup"]');
+    // the career's tab bar only (the main menu has a lone "Setup" button built the same way)
+    const setup = [...document.querySelectorAll('[data-action="tab"][data-tab="setup"]')]
+      .find(b => b.parentNode && b.parentNode.querySelectorAll('[data-action="tab"]').length >= 4);
     if (!setup) { if (tabOpen) closeTab(); return; }
     let tab = setup.parentNode.querySelector('.coop-tab');
     if (!tab) {
