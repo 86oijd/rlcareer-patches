@@ -10,7 +10,7 @@ This repo contains **only patch scripts**, no part of the app. Everyone needs th
 |---|---|
 | `sim-best-grade` | Simulating a drill gives you the best grade you've earned by actually playing that drill map (an A before = an A when simulated). If you've never played that map, the normal random roll is used. Simulated results don't count towards your best. |
 | `coop` | Online co-op career for up to 3 players over Hamachi. Adds the CO-OP tab. See below. |
-| `auto-train` | Training happens by itself as days pass. **Player career:** if you haven't done your weekly drill by Sunday, it's simulated for you on whichever drill map you've played that pays the most XP at your best grade there (with `sim-best-grade`, simulating gives you that grade). You can still play a drill yourself any day before that. **Manager career:** squad training runs as soon as it's off cooldown, using the players in your training slots. |
+| `auto-train` | Training happens by itself as days pass. **Player career:** if you haven't done your weekly drill by Sunday, it's simulated for you on the map that pays the most XP that week. It re-checks every map of every drill you own each week, so newly bought drills count: maps you've played give your best grade there (with `sim-best-grade`), and for ones you haven't it works out the grade the simulation would give. You can still play a drill yourself any day before that. **Manager career:** squad training runs as soon as it's off cooldown, using the players in your training slots. |
 
 ## Online co-op career
 

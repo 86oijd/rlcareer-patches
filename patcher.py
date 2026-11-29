@@ -268,18 +268,28 @@ function rlcAutoTrain(s,rand){try{
   if(w.done||w.daysLeft>1)return;
   const owned=drillsOwned(s);
   if(!owned.length)return;
-  // the played drill map that pays the most XP at your best grade there
-  // (XP depends on grade, drill type and map difficulty; simulating gives that best grade)
+  // Re-checked every week over every map of every drill you own (so newly bought drills count):
+  // a map you've played gives your best grade there when simulated; one you haven't gives the
+  // game's roll, which is fixed for the week, so work out what it would land on. Pick the most XP.
+  // (XP depends on grade, drill type and map difficulty.)
   const rank={A:0,B:1,C:2,D:3,F:4};
-  const best={};
+  const played={};
   for(const e of s.drillLog||[]){
-    if(!e||e.simulated||!(e.grade in rank)||!owned.includes(e.kind))continue;
-    const m=drillMap(e.map);
-    if(!m||m.kind!==e.kind)continue;
-    if(!best[e.map]||rank[e.grade]<rank[best[e.map].grade])best[e.map]={kind:e.kind,map:e.map,grade:e.grade,xp:drillXp(e.grade,e.kind,m)};
+    if(!e||e.simulated||!(e.grade in rank))continue;
+    if(!played[e.map]||rank[e.grade]<rank[played[e.map]])played[e.map]=e.grade;
   }
+  const me=playerById(s,s.userPlayerId);
+  const toGrade=v=>v>=.75?'A':v>=.55?'B':v>=.35?'C':v>=.15?'D':'F';
+  const rolledXp=(kind,m)=>{ // exactly the roll simulateDrill makes (seeded by week, map and player)
+    const base=((me?me.rating:60)-55)/40-(SIM_DIFF[m.difficulty]||0)+SIM_LIFT;
+    const r=makeRand(nameSeed('drill-sim:'+w.key+':'+m.id+':'+s.userPlayerId+(s.drillTest?':'+((s.simRolls||0)+1):'')));
+    return drillXp(toGrade(base+(r()+r()+r()-1.5)*.2),kind,m);
+  };
   let pick=null;
-  for(const c of Object.values(best))if(!pick||c.xp>pick.xp)pick=c;
+  for(const kind of owned)for(const m of mapsFor(kind)){
+    const xp=played[m.id]?drillXp(played[m.id],kind,m):rolledXp(kind,m);
+    if(!pick||xp>pick.xp||(xp===pick.xp&&played[m.id]&&!pick.played))pick={kind,map:m.id,xp,played:!!played[m.id]};
+  }
   const last=(s.drillLog||[]).slice().reverse().find(e=>e&&owned.includes(e.kind));
   if(pick)simulateDrill(s,pick.kind,pick.map);
   else simulateDrill(s,last?last.kind:owned[0],null);
