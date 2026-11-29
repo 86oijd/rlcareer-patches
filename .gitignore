@@ -2,3 +2,4 @@
 *.asar.bak
 __pycache__/
 lan-test/lan-test-log.txt
+install-folder.txt

@@ -45,7 +45,7 @@ Want to try playing career matches together? Follow the step-by-step tutorial in
 ## How to use
 
 1. Close RL Career Hub completely (check the system tray).
-2. Double-click `patch.bat`. If the app isn't in the default location, it asks for the install folder (the one containing `RL Career Hub.exe`). You can also drag that folder onto `patch.bat`.
+2. Double-click `patch.bat`. If the app isn't in the default location, it asks once for the install folder (the one containing `RL Career Hub.exe`) and remembers it in `install-folder.txt`. You can also drag that folder onto `patch.bat`.
 3. Start RL Career Hub as normal.
 
 Nothing needs installing: the script uses the Python that comes with RL Career Hub.
