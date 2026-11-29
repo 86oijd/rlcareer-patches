@@ -34,3 +34,5 @@
 .coop-row b { font-weight: 600; text-align: right; overflow-wrap: anywhere; }
 .coop-tags { margin: -4px 0 8px; font-size: 12px; letter-spacing: .06em; text-transform: uppercase; color: #9aa3b5; }
 .coop-tags.on { color: #45d483; }
+.coop-field select { width: 100%; box-sizing: border-box; padding: 6px 8px; background: transparent; color: var(--text, #e8ebf1); border: 0; border-bottom: 1px solid var(--line, #343c4e); font: inherit; }
+.coop-field select option { background: #1c2230; color: #e8ebf1; }

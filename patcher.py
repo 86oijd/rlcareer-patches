@@ -195,6 +195,27 @@ function rlcInitMember(s){
   pushInbox(s,{type:'welcome',title:tl('Welcome to {club}',{club:team?team.name:''}),body:welcomeBody(s,false)});
   ensureObjectives(s);
 }
+// A new co-op player on the current team, made like the player at the start of a player career.
+function rlcCreatePlayer(s,o){
+  const team=teamById(s,s.userTeamId);
+  if(!team)throw new Error('team not found');
+  const rand=makeRand((Date.now()^(s.players.length*7919))>>>0);
+  let id=s.players.reduce((m,p)=>Math.max(m,p.id),-1)+1;
+  if(Number(s.nextId)>id)id=Number(s.nextId);
+  s.nextId=id+1;
+  const mates=team.playerIds.map(i=>playerById(s,i)).filter(p=>p&&!p.retired);
+  const strength=mates.length?Math.round(mates.reduce((a,p)=>a+p.rating,0)/mates.length):60;
+  const pick={playerRating:o.rating};
+  const p=makePlayer(rand,new Set(s.players.map(x=>x.name)),{id,teamId:team.id,age:randInt(rand,16,18),
+    rating:startRatingFor(pick,realism(s)?PROSPECT_RATING:clamp(strength-6,45,95)),isUser:true,name:o.name,nation:o.nation||null});
+  setChosenRating(p,pick);
+  p.ratingExact=p.rating;p.potential=p.rating;p.strengthProgress=0;
+  if(realism(s))p.wage=careerWageAt(s,p,team);
+  if(realMoney(s))p.econ='real';
+  s.players.push(p);team.playerIds.push(p.id);
+  return p.id;
+}
+module.exports.rlcCreatePlayer=rlcCreatePlayer;
 module.exports.rlcMemberDaily=rlcMemberDaily;
 module.exports.rlcInitMember=rlcInitMember;
 module.exports.rlcSetDailyHook=f=>{rlcCoopDailyHook=f;};

@@ -6,7 +6,7 @@
 (function () {
   if (!window.rlcCoop) return;
 
-  let pickChoices = null; // teammates offered after a first login
+  let profileForm = null; // after a first login: make your player
   let message = null;     // { kind: 'error'|'ok', text }
   let busy = false;
   let status = null;      // last coop:status
@@ -60,10 +60,10 @@
     busy = true; message = null; renderAll();
     try {
       const r = await fn();
-      if (r && r.pick) { pickChoices = r.pick; if (r.error) message = { kind: 'error', text: r.error }; }
+      if (r && r.profile) { profileForm = r.profile; if (r.error) message = { kind: 'error', text: r.error }; }
       else if (r && r.ok === false) message = { kind: 'error', text: r.error || 'That did not work.' };
       else {
-        pickChoices = null;
+        profileForm = null;
         if (r && r.copied) message = { kind: 'ok', text: 'Co-op now runs in its own save, "' + r.copied + '". Your solo save is untouched; load it any time to play alone.' };
       }
     } catch (e) {
@@ -101,13 +101,23 @@
     if (s.error) { section.append(el('p', 'doc-intro', 'Co-op could not start: ' + s.error)); return; }
     if (message) section.append(el('div', 'coop-msg ' + message.kind, message.text));
 
-    if (pickChoices) {
-      section.append(el('p', 'doc-intro', 'Pick the teammate you take over. Your own career starts now: your wallet, contract, drills and inbox are yours.'));
-      const list = el('div', 'coop-picks');
-      list.append(...pickChoices.map(p => button(p.name + ' · ' + p.rating + ' rated · age ' + p.age,
-        () => act(() => window.rlcCoop.call('pick', { playerId: p.id })), 'ghost')));
-      section.append(list, el('div', 'btnrow coop-actions'));
-      section.lastChild.append(button('Cancel', () => { pickChoices = null; act(() => window.rlcCoop.call('leave')); }, 'ghost'));
+    if (profileForm) {
+      const f = profileForm;
+      section.append(el('h3', 'coop-sub', 'Make your player'));
+      section.append(el('p', 'doc-intro', "You join the host's team as a new player, with your own career: your wallet, contract, drills and inbox are yours."));
+      const nation = el('label', 'field coop-field');
+      const select = el('select');
+      select.name = 'nation';
+      select.append(new Option('No nation', ''), ...f.nations.map(n => new Option(n, n)));
+      nation.append(el('span', null, 'Nation'), select);
+      const rating = field('Starting rating (' + f.rating.min + '-' + f.rating.max + ', blank = normal)', 'rating', 'number');
+      rating.querySelector('input').min = f.rating.min;
+      rating.querySelector('input').max = f.rating.max;
+      section.append(form(v => act(() => window.rlcCoop.call('create', { name: v.name, nation: v.nation || null, rating: v.rating === '' ? null : Number(v.rating) })),
+        'Create player', field('Player name', 'name', 'text', store.get('user')), nation, rating));
+      const r = el('div', 'btnrow coop-actions');
+      r.append(button('Cancel', () => { profileForm = null; act(() => window.rlcCoop.call('leave')); }, 'ghost'));
+      section.append(r);
       return;
     }
 
@@ -146,7 +156,7 @@
       section.append(el('p', 'doc-intro', 'To host, load a player career.'));
     }
     section.append(el('h3', 'coop-sub', 'Join a friend'));
-    section.append(el('p', 'doc-intro', 'Use the host\'s Hamachi address. First time? Pick any username and password: they become yours for that career.'));
+    section.append(el('p', 'doc-intro', 'Use the host\'s Hamachi address. First time? Pick any username and password: they become yours for that career, and you make your own player.'));
     section.append(form(v => {
       store.set('address', v.address); store.set('user', v.user);
       return act(() => window.rlcCoop.call('join', { address: v.address, user: v.user, pass: v.pass }));

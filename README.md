@@ -30,7 +30,7 @@ The career lives on the **host's PC**. Friends connect to it over **Hamachi**. Y
 **Friends:**
 1. Open RL Career Hub and go to **Setup & community bots** (or the **SETUP** tab inside a career). The **Online co-op** section is at the top.
 2. Under *Join a friend*, enter the host's address, pick a username and password, and click **Join**.
-3. The first time, pick which teammate you take over. After that, the same username and password always get you back in.
+3. The first time, make your player: a name, a nation and (if you like) a starting rating. Your player joins the host's team as a new teammate. After that, the same username and password always get you back in.
 
 **Good to know:**
 - Each day that passes pays everyone's wages and runs everyone's weekly drill (with `auto-train`), not just the person who clicked.

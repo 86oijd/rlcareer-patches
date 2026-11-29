@@ -12,8 +12,8 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.2.0';
-const PORT = 47823;
+const VERSION = '0.3.0';
+const PORT = Number(process.env.RLC_COOP_PORT) || 47823; // the env var is for tests
 const MAX_PLAYERS = 3;
 
 // Career fields that belong to one player. Everything else in the career is shared.
@@ -277,7 +277,7 @@ const host = {
   accept(ws) {
     this.sockets.set(ws, null);
     const sent = new Map(); // career part -> JSON last sent to this friend (only changes are sent again)
-    let pending = null; // new member waiting to pick a player
+    let pending = null; // new member who still has to make their player
     const alive = setInterval(() => { try { ws.ping(); } catch (_) {} }, 20000);
     ws.on('close', () => { clearInterval(alive); this.sockets.delete(ws); notifyUi(); this.broadcastChanged(null); });
     ws.on('error', () => {});
@@ -307,12 +307,12 @@ const host = {
         }
         if (Object.keys(c.members).length >= MAX_PLAYERS) return this.send(ws, { t: 'login-fail', error: 'This career already has ' + MAX_PLAYERS + ' players.' });
         pending = { key, name: String(msg.user).trim(), auth: hashPass(msg.pass) };
-        return this.send(ws, { t: 'pick', choices: this.choices() });
+        return this.send(ws, { t: 'profile', form: this.profileForm() });
       }
 
-      if (msg.t === 'pick' && pending) {
-        const ok = await exclusive(() => this.addMember(pending, Number(msg.playerId)));
-        if (!ok) return this.send(ws, { t: 'pick', choices: this.choices(), error: 'Pick one of these players.' });
+      if (msg.t === 'create' && pending) {
+        const error = await exclusive(() => this.addMember(pending, msg.profile || {}));
+        if (error) return this.send(ws, { t: 'profile', form: this.profileForm(), error });
         this.sockets.set(ws, pending.key);
         this.send(ws, { t: 'login-ok', name: pending.name });
         pending = null;
@@ -339,34 +339,44 @@ const host = {
     });
   },
 
-  // Teammates a new friend can take over: on the host's team, not already someone's.
-  choices() {
+  // What a new friend fills in to make their player (like starting a player career).
+  profileForm() {
     const state = this.state;
-    const team = hub.engine.teamById(state, state.userTeamId);
-    return (team ? team.playerIds : [])
-      .map(id => hub.engine.playerById(state, id))
-      .filter(p => p && !p.retired && !p.isUser)
-      .map(p => ({ id: p.id, name: p.name, rating: p.rating, age: p.age }));
+    const nations = [...new Set(state.players.map(p => p.nation).filter(n => typeof n === 'string' && n))].sort();
+    const r = hub.engine.START_RATING || { min: 40, max: 90 };
+    const taken = state.players.filter(p => !p.retired).map(p => String(p.name).toLowerCase());
+    return { nations, rating: { min: r.min, max: r.max }, taken: taken.length };
   },
 
-  addMember(pending, playerId) {
+  // Returns an error message, or null when the friend's new player is on the team.
+  addMember(pending, profile) {
     const state = this.state;
     const c = state.coop;
-    if (!this.choices().some(p => p.id === playerId) || c.members[pending.key]) return false;
+    if (c.members[pending.key]) return 'That username is taken.';
+    if (Object.keys(c.members).length >= MAX_PLAYERS) return 'This career already has ' + MAX_PLAYERS + ' players.';
+    const name = String(profile.name || '').trim().slice(0, 24);
+    if (!name) return 'Give your player a name.';
+    if (state.players.some(p => !p.retired && String(p.name).toLowerCase() === name.toLowerCase())) return 'There is already a player called ' + name + '.';
     const hostFields = swap.capture(state);
     const teamId = state.userTeamId;
-    // a fresh player career for the friend, on the same team
-    swap.apply(state, { __social: blankSocial(state.social) });
-    state.userPlayerId = playerId;
-    state.userTeamId = teamId;
-    const p = hub.engine.playerById(state, playerId);
-    p.isUser = true;
-    hub.engine.rlcInitMember(state);
-    c.members[pending.key] = { name: pending.name, playerId, auth: pending.auth, fields: swap.capture(state), joined: state.currentDate };
-    swap.apply(state, hostFields);
+    let playerId;
+    try {
+      // a fresh player career for the friend: a new player on the same team
+      swap.apply(state, { __social: blankSocial(state.social) });
+      state.userTeamId = teamId;
+      playerId = hub.engine.rlcCreatePlayer(state, { name, nation: profile.nation || null, rating: profile.rating });
+      state.userPlayerId = playerId;
+      hub.engine.rlcInitMember(state);
+      c.members[pending.key] = { name: pending.name, playerId, auth: pending.auth, fields: swap.capture(state), joined: state.currentDate };
+    } catch (e) {
+      log('could not create player', e.message);
+      return 'Could not create your player: ' + e.message;
+    } finally {
+      swap.apply(state, hostFields);
+    }
     hub.saveState();
-    log('member joined', pending.name, 'as player', playerId);
-    return true;
+    log('member joined', pending.name, 'as new player', name, playerId);
+    return null;
   },
 };
 
@@ -445,7 +455,7 @@ const client = {
         try { msg = unpack(data); } catch (_) { return; }
         if (this.ws !== ws) return;
         if (msg.t === 'login-fail') { done({ ok: false, error: msg.error }); this.leave(); }
-        else if (msg.t === 'pick') done({ ok: true, pick: msg.choices, error: msg.error || null });
+        else if (msg.t === 'profile') done({ ok: true, profile: msg.form, error: msg.error || null });
         else if (msg.t === 'login-ok') {
           this.ready = true; this.name = msg.name;
           done({ ok: true, name: msg.name });
@@ -459,7 +469,7 @@ const client = {
     });
   },
 
-  pick(playerId) {
+  create(profile) {
     return new Promise(resolve => {
       const ws = this.ws;
       if (!ws) return resolve({ ok: false, error: 'Not connected.' });
@@ -467,10 +477,10 @@ const client = {
         let msg;
         try { msg = unpack(data); } catch (_) { return; }
         if (msg.t === 'login-ok') { ws.off('message', handler); resolve({ ok: true, name: msg.name }); }
-        else if (msg.t === 'pick') { ws.off('message', handler); resolve({ ok: true, pick: msg.choices, error: msg.error }); }
+        else if (msg.t === 'profile') { ws.off('message', handler); resolve({ ok: true, profile: msg.form, error: msg.error }); }
       };
       ws.on('message', handler);
-      this.send({ t: 'pick', playerId });
+      this.send({ t: 'create', profile });
     });
   },
 
@@ -571,7 +581,7 @@ function startCoop(h) {
     if (host.server) return { ok: false, error: 'You are hosting. Stop hosting first.' };
     return client.connect(a && a.address, a && a.user, a && a.pass);
   });
-  ipcMain.handle('coop:pick', (e, a) => client.pick(a && a.playerId));
+  ipcMain.handle('coop:create', (e, a) => client.create(a || {}));
   ipcMain.handle('coop:leave', () => { client.leave(); return { ok: true }; });
 
   app.on('before-quit', () => { host.stop('The host closed RL Career Hub.'); client.leave(); });
