@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.6.0';
+const VERSION = '0.7.0';
 const PORT = Number(process.env.RLC_COOP_PORT) || 47823; // the env var is for tests
 const MAX_PLAYERS = 3;
 
@@ -22,6 +22,7 @@ const PER_USER = [
   'duels', 'profile', 'careerMove', 'careerChat', 'careerContract', 'standing', 'profileBoost', 'agent',
   'drillMaps', 'drills', 'drillWeek', 'drillLog', 'wagesCovered', 'coach', 'ledger', 'notes', 'dms',
   'creators', 'mediaOffers', 'seasonReview', 'bets', 'requestMoves', 'carSwitch', 'boardPressure', 'managerPast',
+  'freeAgency',
 ];
 // Inside state.social only these are shared; the rest (follows, likes, payouts...) are per player.
 const SOCIAL_SHARED = new Set(['posts', 'archive', 'seeded']);
@@ -262,7 +263,7 @@ const host = {
       };
       if (me) me.isUser = true;
       const solo = hub.getSave();
-      copied = String(solo.name || solo.id || 'Career').replace(/s*(co-op)$/i, '') + ' (co-op)';
+      copied = String(solo.name || solo.id || 'Career').replace(/\s*\(co-op\)$/i, '') + ' (co-op)';
       hub.copySave(copied);
       log('made co-op save', copied, 'from', solo.id);
     } else if (state.coop.host !== key || !passOk(state.coop.members[key].auth, password)) {
@@ -377,7 +378,7 @@ const host = {
         let reply;
         try {
           if (NOT_FOR_FRIENDS.has(msg.ch)) throw new Error(NOT_YET);
-          let value = await runAs(me, msg.ch, fakeEvent(), Array.isArray(msg.args) ? msg.args : []);
+          let value = await this.friendCall(me, msg.ch, Array.isArray(msg.args) ? msg.args : []);
           if (value && value.career && typeof value.career === 'object') value = { ...value, career: delta(value.career, sent) };
           reply = { t: 'res', id: msg.id, ok: true, value };
         } catch (e) {
@@ -389,6 +390,39 @@ const host = {
       }
       if (msg.t === 'status') return this.send(ws, { t: 'res', id: msg.id, ok: true, value: view(state, me) });
     });
+  },
+
+  // A friend's request. Whatever moves the calendar or plays a match must never take the host's
+  // matches away from them.
+  async friendCall(key, channel, args) {
+    const status = () => runAs(key, 'get-state', fakeEvent(), []);
+    if (channel === 'advance') {
+      // days pass as the host's: the calendar stops at the host's matches, never skips them
+      const r = await runAs(null, 'advance', fakeEvent(), args);
+      let advance = r && r.advance;
+      if (advance && advance.stopped === 'matchday') advance = { stopped: 'host-match' };
+      const out = { ...(await status()), advance };
+      return r && r.ok === false ? { ...out, ok: false, error: r.error } : out;
+    }
+    if (channel === 'sim-my-match' || channel === 'sim-next-game') {
+      const a = args[0];
+      const why = this.simBlocked(key, a && typeof a === 'object' ? a.fixtureId : a);
+      if (why) return { ...(await status()), ok: false, error: why, game: null };
+    }
+    return runAs(key, channel, fakeEvent(), args);
+  },
+
+  // Why a friend may not simulate this match, or null when it is theirs alone.
+  simBlocked(key, fixtureId) {
+    const state = hub.getState();
+    const e = hub.engine;
+    const c = state.coop;
+    const f = e.fixtureById(state, fixtureId);
+    if (!f || f.duelId != null || f.wcId != null) return 'That match is not yours to simulate.';
+    const teamOf = k => { const p = e.playerById(state, c.members[k].playerId); return p ? p.teamId : null; };
+    const plays = id => f.homeId === id || f.awayId === id;
+    if (plays(teamOf(c.host))) return "The host's team is in this match: the host plays or simulates it.";
+    return plays(teamOf(key)) ? null : 'That match is not yours to simulate.';
   },
 
   // A copy of a friend's career as they see it, for a drill on their own PC.
@@ -659,7 +693,13 @@ const client = {
       this.send({ t, id, ch, args });
     });
   },
-  async call(ch, args) { return this.localDrills(await this.request('call', ch, args)); },
+  async call(ch, args) {
+    const value = await this.request('call', ch, args);
+    if (ch === 'advance' && value && value.advance && value.advance.stopped === 'host-match') {
+      notifyUi({ type: 'toast', text: 'The host has a match today. The days move on once they have played or simulated it.' });
+    }
+    return this.localDrills(value);
+  },
 
   // Rebuild the full career from the parts that changed plus the ones kept from earlier replies.
   parts: {},
@@ -720,37 +760,99 @@ function startCoop(h) {
     });
   }
 
+  // Run `fn` with member `key`'s personal data in place, then switch back.
+  const asMember = (state, key, fn) => {
+    const active = state.coop.active;
+    const was = inHook;
+    inHook = true;
+    try {
+      swap.to(state, key);
+      return fn();
+    } catch (e) {
+      log('co-op step for', key, 'failed', e.message);
+      return null;
+    } finally {
+      swap.to(state, active);
+      inHook = was;
+    }
+  };
+  const others = state => Object.keys(state.coop.members).filter(k => k !== state.coop.active);
+  const playerOf = (state, key) => h.engine.playerById(state, state.coop.members[key].playerId);
+
+  // Other co-op players on `teamId` whose contract promises them a start get one.
+  const addPromised = (state, teamId, lineup) => {
+    const c = state.coop;
+    const members = new Set(Object.values(c.members).map(m => m.playerId));
+    const out = lineup.slice();
+    for (const key of others(state)) {
+      const id = c.members[key].playerId;
+      const p = playerOf(state, key);
+      const f = c.members[key].fields || {};
+      const role = f.careerRole;
+      if (!p || p.teamId !== teamId || out.includes(id)) continue;
+      if (!role || role.role !== 'starter' || role.clubId !== teamId || state.season > role.season) continue;
+      const lock = f.benchLock && f.benchLock.fixtureId != null ? h.engine.fixtureById(state, f.benchLock.fixtureId) : null;
+      if ((lock && !lock.played) || !h.engine.rlcAvailable(state, id)) continue;
+      for (let i = out.length - 1; i >= 0; i--) if (!members.has(out[i])) { out[i] = id; break; }
+    }
+    return out;
+  };
+  // Your own team's lineup (the active player's), with teammates' promises honoured.
+  if (h.engine.rlcSetPromisedHook) {
+    h.engine.rlcSetPromisedHook((state, lineup) => (state.coop && !inHook ? addPromised(state, state.userTeamId, lineup) : null));
+  }
+
   // A co-op player on a rival team: that team's lineup is picked the way the game picks it for
   // your own career (honours their promised starting spot, bench locks...), not just by rating.
   if (h.engine.rlcSetLineupHook) {
     h.engine.rlcSetLineupHook((state, team) => {
-      const c = state.coop;
-      if (!c || inHook) return null;
-      const key = Object.keys(c.members).find(k => {
-        if (k === c.active) return false;
-        const p = state.players.find(x => x.id === c.members[k].playerId);
-        return p && p.teamId === team.id;
-      });
+      if (!state.coop || inHook) return null;
+      const key = others(state).find(k => { const p = playerOf(state, k); return p && p.teamId === team.id; });
       if (!key) return null;
-      const active = c.active;
-      inHook = true;
-      try {
-        swap.to(state, key);
-        return h.engine.rlcManagerPick(state);
-      } catch (e) {
-        log('lineup for', key, 'failed', e.message);
-        return null;
-      } finally {
-        swap.to(state, active);
-        inHook = false;
+      const picked = asMember(state, key, () => addPromised(state, team.id, h.engine.rlcManagerPick(state)));
+      return picked || null;
+    });
+  }
+
+  // Matches count for every co-op player who is in them, not just the one who played or simulated.
+  if (h.engine.rlcSetSeriesHook) {
+    h.engine.rlcSetSeriesHook((state, fixture, rand, homeLine, awayLine) => {
+      if (!state.coop || inHook) return;
+      for (const key of others(state)) {
+        const p = playerOf(state, key);
+        if (!p || (p.teamId !== fixture.homeId && p.teamId !== fixture.awayId)) continue;
+        asMember(state, key, () => h.engine.rlcMemberSeries(state, fixture, rand, homeLine, awayLine));
       }
+    });
+  }
+
+  // Season end: everyone gets their review, contract decision, wage review and new objectives.
+  if (h.engine.rlcSetSeasonHook) {
+    let reviews = {};
+    h.engine.rlcSetSeasonHook((state, step, player) => {
+      if (!state.coop) return false;
+      if (step === 'contract') {
+        const key = others(state).find(k => state.coop.members[k].playerId === player.id);
+        if (!key) return false;
+        asMember(state, key, () => h.engine.rlcMemberContract(state, player));
+        return true;
+      }
+      if (step === 'before') reviews = {};
+      for (const key of others(state)) {
+        asMember(state, key, () => {
+          if (step === 'before') reviews[key] = h.engine.rlcMemberSeasonEnd(state);
+          else if (step === 'wages') h.engine.rlcMemberWages(state);
+          else if (step === 'after') h.engine.rlcMemberNewSeason(state, reviews[key]);
+        });
+      }
+      return true;
     });
   }
 
   ipcMain.handle('coop:status', async () => {
     const state = h.getState();
     const base = { version: VERSION, port: PORT, addresses: lanAddresses() };
-    if (client.ws && !client.ready && client.profileForm) return { ...base, role: 'creating', hostAddress: client.address, members: [] };
+    if (client.ws && !client.ready && client.profileForm) return { ...base, role: 'creating', hostAddress: client.address, careerLoaded: !!state, members: [] };
     if (client.ready) {
       let v = { members: [] };
       try { v = await client.request('status'); } catch (_) {}

@@ -175,17 +175,63 @@ COOP_MARKER = b'/*rlcareer-coop*/'
 def is_patched(data):
     text = data.decode('latin-1')
     return (any(p[2] in text for p in PATCHES) or COOP_MARKER in data
-            or AUTO_TRAIN_MARKER.encode() in data)
+            or AUTO_TRAIN_MARKER.encode() in data or LATE_BM_MARKER in data)
 
 
 COOP_ENGINE_JS = r'''/*rlcareer-coop*/
-let rlcCoopDailyHook=null,rlcCoopLineupHook=null;
+let rlcCoopDailyHook=null,rlcCoopLineupHook=null,rlcCoopPromisedHook=null,rlcCoopSeriesHook=null,rlcCoopSeasonHook=null;
 // Personal daily steps for a co-op player who isn't the one currently playing.
 function rlcMemberDaily(s,rand){
-  const steps=[()=>settleBets(s),()=>processNotice(s),()=>processDms(s),()=>processPlatformPay(s),
-    ()=>processCareerBids(s),()=>processCareerChat(s),()=>driftTrust(s),()=>payday(s),()=>settleObjectives(s),
-    ()=>{if(typeof rlcAutoTrain==='function')rlcAutoTrain(s,rand);}];
+  const steps=[()=>settleBets(s),()=>growMyPosts(s),()=>processNotice(s),()=>processDms(s),()=>processPlatformPay(s),
+    ()=>recordAnalytics(s),()=>processCareerBids(s),()=>processCareerChat(s),()=>driftTrust(s),()=>payday(s),
+    ()=>settleObjectives(s),()=>{if(typeof rlcAutoTrain==='function')rlcAutoTrain(s,rand);}];
   for(const f of steps){try{f();}catch(e){}}
+}
+// What a finished club series does to the (swapped-in) co-op player: the same personal steps the
+// game takes for your own player after a simulated series.
+function rlcMemberSeries(s,f,rand,homeLine,awayLine){
+  if(!isPlayerCareer(s)||sideFixture(f)||s.freeAgency)return;
+  const side=userSideId(s,f);
+  if(side==null)return;
+  const won=(side===f.homeId)===((f.homeWins||0)>(f.awayWins||0));
+  const line=side===f.homeId?homeLine:awayLine;
+  standingAfterSeries(s,f,won,line);
+  if(line.includes(s.userPlayerId)){
+    adjustUserStrength(s,won,0,rand);
+    trustFromSeries(s,won,f.mvpId===s.userPlayerId);
+    careerChatAfterSeries(s,f,won,line);
+  }
+  openUserPostPrompt(s,rand,f,{goals:0,assists:0,won,gained:0,played:false});
+  settleObjectives(s);
+}
+// Season end for a co-op player who isn't the one starting the next season.
+function rlcMemberSeasonEnd(s){
+  if(!isPlayerCareer(s))return null;
+  settleBets(s);settleObjectives(s);
+  return buildSeasonReview(s);
+}
+function rlcMemberContract(s,p){standingContractEnds(s,p);}
+function rlcMemberWages(s){wageReview(s);liftCareerWage(s);}
+function rlcMemberNewSeason(s,review){
+  if(review){
+    s.seasonReview=review;
+    pushInbox(s,{type:'review',title:tl('Season {season} review',{season:review.season}),
+      body:review.verdict+'\n\n'+(review.objectives?tl('Objectives: {done} of {of}.',review.objectives)+' ':'')+tl('Rating: {from} to {to}.',review.rating),
+      link:'objectives'});
+    ensureObjectives(s);
+  }
+  standingNewSeason(s);
+}
+function rlcAvailable(s,id){const p=playerById(s,id);return !!p&&!p.retired&&isAvailable(s,p);}
+// The game's own functions, wrapped (the originals are renamed rlc...0).
+function userLineup(s){const r=rlcUserLineup0(s);return (rlcCoopPromisedHook&&rlcCoopPromisedHook(s,r))||r;}
+// Only the host's actions move the calendar on to the next series.
+function nextUserSeries(s,rand,id){if(s.coop&&s.coop.active!==s.coop.host)return null;return rlcNextUserSeries0(s,rand,id);}
+function startNextSeason(s,rand){
+  if(rlcCoopSeasonHook)rlcCoopSeasonHook(s,'before');
+  const out=rlcStartNextSeason0(s,rand);
+  if(rlcCoopSeasonHook)rlcCoopSeasonHook(s,'after');
+  return out;
 }
 // A new co-op player's own career: the game's own start of a player career (startPlayerCareer).
 function rlcInitMember(s,o){
@@ -219,7 +265,63 @@ module.exports.rlcInitMember=rlcInitMember;
 module.exports.rlcSetDailyHook=f=>{rlcCoopDailyHook=f;};
 module.exports.rlcSetLineupHook=f=>{rlcCoopLineupHook=f;};
 module.exports.rlcManagerPick=s=>managerPick(s);
+module.exports.rlcAvailable=rlcAvailable;
+module.exports.rlcMemberSeries=rlcMemberSeries;
+module.exports.rlcMemberSeasonEnd=rlcMemberSeasonEnd;
+module.exports.rlcMemberContract=rlcMemberContract;
+module.exports.rlcMemberWages=rlcMemberWages;
+module.exports.rlcMemberNewSeason=rlcMemberNewSeason;
+module.exports.rlcSetPromisedHook=f=>{rlcCoopPromisedHook=f;};
+module.exports.rlcSetSeriesHook=f=>{rlcCoopSeriesHook=f;};
+module.exports.rlcSetSeasonHook=f=>{rlcCoopSeasonHook=f;};
 '''
+
+
+def _function_body(js, name):
+    """(start, end, parameter names) of the one function called `name` (up to the next function)."""
+    found = list(re.finditer(r'function %s\(([\w,]*)\)\{' % name, js))
+    if len(found) != 1:
+        raise PatchError('%s() has changed; co-op cannot be added' % name)
+    end = js.find('function ', found[0].end())
+    while end >= 0 and not re.match(r'function [A-Za-z]\w*\(', js[end:end + 80]):
+        end = js.find('function ', end + 9)
+    return found[0].start(), end if end >= 0 else len(js), found[0].group(1).split(',')
+
+
+def _insert(js, name, pattern, make):
+    """Inside function `name`, replace the single match of `pattern` with make(match, params)."""
+    start, end, params = _function_body(js, name)
+    found = list(re.compile(pattern(params)).finditer(js, start, end))
+    if len(found) != 1:
+        raise PatchError('%s() has changed; co-op cannot be added' % name)
+    m = found[0]
+    return js[:m.start()] + make(m, params) + js[m.end():]
+
+
+def hook_matches_and_seasons(js):
+    """Co-op players other than the active one also get the personal effects of matches and
+    season ends."""
+    js = _insert(js, 'finishSimulatedSeries',
+                 lambda p: r'socialAfterMatch\(%s,%s,%s\);' % (p[0], p[6], p[1]),
+                 lambda m, p: m.group(0) + 'if(rlcCoopSeriesHook)rlcCoopSeriesHook(%s,%s,%s,%s,%s);'
+                 % (p[0], p[1], p[6], p[4], p[5]))
+    js = _insert(js, 'seriesAfterGame',
+                 lambda p: r'socialAfterMatch\(%s,%s,%s\);' % (p[0], p[7], p[1]),
+                 lambda m, p: m.group(0) + 'if(rlcCoopSeriesHook)rlcCoopSeriesHook(%s,%s,%s,%s?%s:%s,%s?%s:%s);'
+                 % (p[0], p[1], p[7], p[5], p[2], p[3], p[5], p[3], p[2]))
+    # an expiring contract: a co-op player's club decides it the way it does for yours
+    js = _insert(js, 'startNextSeason',
+                 lambda p: r'standingContractEnds\(%s,(\w+)\);else (\1(?:\[[^\]]*\]|\.contractSeasons))=(0x1|1);' % p[0],
+                 lambda m, p: "standingContractEnds(%s,%s);else if(!(rlcCoopSeasonHook&&rlcCoopSeasonHook(%s,'contract',%s)))%s=%s;"
+                 % (p[0], m.group(1), p[0], m.group(1), m.group(2), m.group(3)))
+    js = _insert(js, 'startNextSeason',
+                 lambda p: r'liftCareerWage\(%s\),' % p[0],
+                 lambda m, p: m.group(0) + "rlcCoopSeasonHook&&rlcCoopSeasonHook(%s,'wages')," % p[0])
+    for name, new in (('userLineup', 'rlcUserLineup0'), ('nextUserSeries', 'rlcNextUserSeries0'),
+                      ('startNextSeason', 'rlcStartNextSeason0')):
+        start, _, _ = _function_body(js, name)
+        js = js[:start] + 'function ' + new + js[start + len('function ' + name):]
+    return js
 
 
 def add_coop(archive):
@@ -250,6 +352,7 @@ def add_coop(archive):
     team, st = lf.group(1), lf.group(2)
     js = (js[:lf.start()] + "if(rlcCoopLineupHook&&%s['id']!==%s['userTeamId']){const rlcL=rlcCoopLineupHook(%s,%s);if(rlcL&&rlcL.length)return rlcL;}" % (team, st, st, team)
           + js[lf.start():])
+    js = hook_matches_and_seasons(js)
     js += '\n;' + COOP_ENGINE_JS
     archive.write('engine/league.js', js.encode('utf-8'))
 
@@ -350,9 +453,33 @@ def add_auto_train(archive):
     archive.write('engine/league.js', js.encode('utf-8'))
 
 
+LATE_BM_MARKER = b'/*rlcareer-late-bakkesmod*/'
+LATE_BM_WAIT_MS = 20000  # after the game's process is up: by then it has reached its main menu
+
+
+def add_late_bakkesmod(archive):
+    """Steam matches: start BakkesMod once Rocket League has loaded, as the app already does for
+    Epic, instead of before the game starts."""
+    main = archive.read('main.js')
+    head = list(re.finditer(rb"async function openGameInMenu\((\w+),\{beforeOwnCopy:\w+,steam:steam=!\[\]\}=\{\}\)\{", main))
+    start = list(re.finditer(rb"if\(!steam\)\{(?=console)", main))
+    if len(head) != 1 or len(start) != 1 or start[0].start() < head[0].end() \
+            or b"function bakkesProcess(" not in main:
+        raise PatchError('the way matches are launched has changed; late BakkesMod cannot be added')
+    current = head[0].group(1)
+    # before the game starts: close BakkesMod so it cannot hook the game while it loads
+    close = LATE_BM_MARKER + b"if(steam){try{await bakkesProcess('').stop();}catch(e){}}"
+    # once the game is up: give it time to finish loading, then start BakkesMod
+    later = (b"if(steam){console.log('[career tracking] Waiting for Rocket League to load before starting BakkesMod');"
+             b"await sleep(%d);if(!%s())return null;}{" % (LATE_BM_WAIT_MS, current))
+    main = (main[:head[0].end()] + close + main[head[0].end():start[0].start()] + later + main[start[0].end():])
+    archive.write('main.js', main)
+
+
 FILE_PATCHES = [
     ('auto-train', 'Training happens automatically (weekly drill / squad training)', add_auto_train),
     ('coop', 'Online co-op career (login, shared career, Teammates tab)', add_coop),
+    ('late-bakkesmod', 'Steam matches: BakkesMod starts after Rocket League has loaded', add_late_bakkesmod),
 ]
 
 
@@ -370,6 +497,7 @@ MENU = [  # (id, what it does) in the order shown
     ('coop', 'Online co-op career with friends over Hamachi (Setup screen + CO-OP tab)'),
     ('auto-train', 'Training runs by itself: your weekly drill is simulated on Sunday for the most XP'),
     ('sim-best-grade', 'Simulated drills never grade worse than your best played grade on that map'),
+    ('late-bakkesmod', 'Steam: start BakkesMod after the game loads (try if Rocket League crashes starting)'),
 ]
 CHOICES_FILE = os.path.join(HERE, 'patch-choices.json')
 

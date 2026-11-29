@@ -10,6 +10,7 @@ This repo contains **only patch scripts**, no part of the app. Everyone needs th
 |---|---|
 | `sim-best-grade` | Simulating a drill never gives worse than the best grade you've earned by actually playing that drill map (an A before = an A when simulated). It gives whichever is better: that grade or the normal roll, so a bad run never holds you back. Simulated results don't count towards your best. |
 | `coop` | Online co-op career for up to 3 players over Hamachi. Adds the CO-OP tab. See below. |
+| `late-bakkesmod` | **Experimental, Steam only.** For match launches, BakkesMod starts about 20 seconds after Rocket League opens (once it has loaded) instead of before the game starts, the way the app already does it for Epic. Try it if Rocket League sometimes crashes while starting a match. Each launch takes a little longer. Drills are unchanged. |
 | `auto-train` | Training happens by itself as days pass. **Player career:** if you haven't done your weekly drill by Sunday, it's simulated for you on the map that pays the most XP that week. It re-checks every map of every drill you own each week, so newly bought drills count: it works out exactly what grade simulating each map gives that week (the better of your best played grade and the game's roll). You can still play a drill yourself any day before that. **Manager career:** squad training runs as soon as it's off cooldown, using the players in your training slots. |
 
 ## Online co-op career
@@ -34,6 +35,8 @@ The career lives on the **host's PC**. Friends connect to it over **Hamachi**. Y
 
 **Good to know:**
 - Each day that passes pays everyone's wages and runs everyone's weekly drill (with `auto-train`), not just the person who clicked.
+- Anyone can press Advance, but the days stop at the host's matches until the host plays or simulates them. A friend on a rival team has their matches simulated when the day passes (or can simulate them first from their own screen). Matches involving the host's team are the host's to play or simulate.
+- Matches and season ends count for everyone: manager's trust, standing, rating progress, season review, contract decision and new objectives.
 - Friends play their drills in Rocket League on their own PC; the result goes into the shared career. Playing matches in Rocket League is host-only for now (friends can simulate theirs). Playing matches together over LAN comes next.
 - The **CO-OP** tab (after Setup) shows every player's rating, money, wage, trust, contract, drills and season stats.
 - Your username and password only work for that host's career.

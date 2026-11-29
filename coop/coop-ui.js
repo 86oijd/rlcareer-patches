@@ -76,6 +76,7 @@
   let creatorYear = null;
   async function openCreator(form) {
     if (form) creatorYear = form.rosterYear || null;
+    const now = await window.rlcCoop.call('status');
     document.body.classList.add('rlc-coop-create');
     const press = async data => {
       const b = document.createElement('button');
@@ -86,6 +87,16 @@
       b.remove();
       await new Promise(r => setTimeout(r, 60));
     };
+    // joining from inside your own career: leave it first (it is saved), or the screens stay hidden
+    if (now && now.careerLoaded) {
+      await press({ action: 'close-career', to: 'main' });
+      for (let i = 0; i < 50; i++) {
+        await new Promise(r => setTimeout(r, 100));
+        const s = await window.rlcCoop.call('status');
+        if (!s.careerLoaded) break;
+      }
+      await new Promise(r => setTimeout(r, 400));
+    }
     await press({ action: 'tab', tab: 'home' });
     await press({ action: 'pre-door' });
     await press({ action: 'pre-new' });
@@ -155,7 +166,7 @@
     }
 
     // not connected: host (when a player career is loaded) and join
-    section.append(el('p', 'doc-intro', 'Play one career with up to 2 friends over Hamachi. Each of you is your own player on the same team, with your own wallet, wages, contract, drills and inbox.'));
+    section.append(el('p', 'doc-intro', 'Play one career with up to 2 friends over Hamachi. Each of you is your own player, on the same team or rival teams, with your own wallet, wages, contract, drills and inbox.'));
     if (s.careerLoaded && s.playerCareer) {
       section.append(el('h3', 'coop-sub', 'Host this career'));
       section.append(el('p', 'doc-intro', s.coopCareer
@@ -277,7 +288,18 @@
     .observe(document.getElementById('app') || document.body, { childList: true, subtree: true });
   ensureSetupSection(); ensureTab();
 
+  // A short note over whatever screen is open.
+  let toastTimer = null;
+  function toast(text) {
+    let t = document.querySelector('.coop-toast');
+    if (!t) { t = el('div', 'coop-toast'); t.setAttribute('role', 'status'); document.body.appendChild(t); }
+    t.textContent = text;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.remove(), 6000);
+  }
+
   window.rlcCoop.on(d => {
+    if (d && d.type === 'toast') return toast(d.text);
     if (d && d.type === 'left' && d.reason) message = { kind: 'error', text: d.reason };
     refresh();
   });
