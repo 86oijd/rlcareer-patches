@@ -12,13 +12,13 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 const PORT = Number(process.env.RLC_COOP_PORT) || 47823; // the env var is for tests
 const MAX_PLAYERS = 3;
 
 // Career fields that belong to one player. Everything else in the career is shared.
 const PER_USER = [
-  'userPlayerId', 'userTeamId', 'inbox', 'trust', 'wallet', 'drillsOwned', 'salaryMonth', 'objectives',
+  'userPlayerId', 'userTeamId', 'careerRole', 'benchLock', 'inbox', 'trust', 'wallet', 'drillsOwned', 'salaryMonth', 'objectives',
   'duels', 'profile', 'careerMove', 'careerChat', 'careerContract', 'standing', 'profileBoost', 'agent',
   'drillMaps', 'drills', 'drillWeek', 'drillLog', 'wagesCovered', 'coach', 'ledger', 'notes', 'dms',
   'creators', 'mediaOffers', 'seasonReview', 'bets', 'requestMoves', 'carSwitch', 'boardPressure', 'managerPast',
@@ -345,7 +345,14 @@ const host = {
     const nations = [...new Set(state.players.map(p => p.nation).filter(n => typeof n === 'string' && n))].sort();
     const r = hub.engine.START_RATING || { min: 40, max: 90 };
     const taken = state.players.filter(p => !p.retired).map(p => String(p.name).toLowerCase());
-    return { nations, rating: { min: r.min, max: r.max }, taken: taken.length };
+    return { nations, rating: { min: r.min, max: r.max }, taken: taken.length, teams: this.teamChoices(), team: state.userTeamId };
+  },
+
+  // Teams a friend can join: the host's region (other regions only run as summaries).
+  teamChoices() {
+    const state = this.state;
+    return state.teams.filter(t => !state.userRegion || t.region === state.userRegion)
+      .map(t => ({ id: t.id, name: t.name })).sort((a, b) => a.name.localeCompare(b.name));
   },
 
   // Returns an error message, or null when the friend's new player is on the team.
@@ -358,10 +365,11 @@ const host = {
     if (!name) return 'Give your player a name.';
     if (state.players.some(p => !p.retired && String(p.name).toLowerCase() === name.toLowerCase())) return 'There is already a player called ' + name + '.';
     const hostFields = swap.capture(state);
-    const teamId = state.userTeamId;
+    const wanted = Number(profile.teamId);
+    const teamId = this.teamChoices().some(t => t.id === wanted) ? wanted : state.userTeamId;
     let playerId;
     try {
-      // a fresh player career for the friend: a new player on the same team
+      // a fresh player career for the friend: a new player on the team they picked
       swap.apply(state, { __social: blankSocial(state.social) });
       state.userTeamId = teamId;
       playerId = hub.engine.rlcCreatePlayer(state, { name, nation: profile.nation || null, rating: profile.rating });
@@ -375,7 +383,7 @@ const host = {
       swap.apply(state, hostFields);
     }
     hub.saveState();
-    log('member joined', pending.name, 'as new player', name, playerId);
+    log('member joined', pending.name, 'as new player', name, playerId, 'team', teamId);
     return null;
   },
 };
@@ -548,6 +556,33 @@ function startCoop(h) {
           swap.to(state, key);
           try { h.engine.rlcMemberDaily(state, rand); } catch (e) { log('daily for', key, 'failed', e.message); }
         }
+      } finally {
+        swap.to(state, active);
+        inHook = false;
+      }
+    });
+  }
+
+  // A co-op player on a rival team: that team's lineup is picked the way the game picks it for
+  // your own career (honours their promised starting spot, bench locks...), not just by rating.
+  if (h.engine.rlcSetLineupHook) {
+    h.engine.rlcSetLineupHook((state, team) => {
+      const c = state.coop;
+      if (!c || inHook) return null;
+      const key = Object.keys(c.members).find(k => {
+        if (k === c.active) return false;
+        const p = state.players.find(x => x.id === c.members[k].playerId);
+        return p && p.teamId === team.id;
+      });
+      if (!key) return null;
+      const active = c.active;
+      inHook = true;
+      try {
+        swap.to(state, key);
+        return h.engine.rlcManagerPick(state);
+      } catch (e) {
+        log('lineup for', key, 'failed', e.message);
+        return null;
       } finally {
         swap.to(state, active);
         inHook = false;

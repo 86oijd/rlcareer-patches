@@ -179,7 +179,7 @@ def is_patched(data):
 
 
 COOP_ENGINE_JS = r'''/*rlcareer-coop*/
-let rlcCoopDailyHook=null;
+let rlcCoopDailyHook=null,rlcCoopLineupHook=null;
 // Personal daily steps for a co-op player who isn't the one currently playing.
 function rlcMemberDaily(s,rand){
   const steps=[()=>settleBets(s),()=>processNotice(s),()=>processDms(s),()=>processPlatformPay(s),
@@ -219,6 +219,8 @@ module.exports.rlcCreatePlayer=rlcCreatePlayer;
 module.exports.rlcMemberDaily=rlcMemberDaily;
 module.exports.rlcInitMember=rlcInitMember;
 module.exports.rlcSetDailyHook=f=>{rlcCoopDailyHook=f;};
+module.exports.rlcSetLineupHook=f=>{rlcCoopLineupHook=f;};
+module.exports.rlcManagerPick=s=>managerPick(s);
 '''
 
 
@@ -242,6 +244,14 @@ def add_coop(archive):
         raise PatchError('processDailyEvents() has changed; co-op cannot be added')
     end += len('settleObjectives(%s);' % m.group(1))
     js = js[:end] + 'if(rlcCoopDailyHook)rlcCoopDailyHook(%s,%s);' % (m.group(1), m.group(2)) + js[end:]
+    # a rival team with a co-op player on it picks its lineup through co-op (that player's career)
+    start = js.find('function lineupFor(')
+    lf = re.compile(r"return (\w+)\['id'\]===(\w+)\['userTeamId'\]\?userLineup\(\2\):autoLineup\(\2,\1\);\}").search(js, start) if start >= 0 else None
+    if not lf or lf.start() - start > 800:
+        raise PatchError('lineupFor() has changed; co-op cannot be added')
+    team, st = lf.group(1), lf.group(2)
+    js = (js[:lf.start()] + "if(rlcCoopLineupHook&&%s['id']!==%s['userTeamId']){const rlcL=rlcCoopLineupHook(%s,%s);if(rlcL&&rlcL.length)return rlcL;}" % (team, st, st, team)
+          + js[lf.start():])
     js += '\n;' + COOP_ENGINE_JS
     archive.write('engine/league.js', js.encode('utf-8'))
 

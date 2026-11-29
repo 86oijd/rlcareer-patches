@@ -14,7 +14,7 @@ This repo contains **only patch scripts**, no part of the app. Everyone needs th
 
 ## Online co-op career
 
-Up to 3 people share one player career. Each of you plays your own player on the same team. The league, your team, matches and the social feed are shared. Your wallet, wages, contract, agent, drills, inbox, bets and social follows are your own.
+Up to 3 people share one player career. Each of you plays your own player, on the same team or on rival teams in the same region. The league, matches and the social feed are shared. Your wallet, wages, contract, agent, drills, inbox, bets and social follows are your own.
 
 The career lives on the **host's PC**. Friends connect to it over **Hamachi**. You don't need port forwarding or any online account.
 
@@ -30,7 +30,7 @@ The career lives on the **host's PC**. Friends connect to it over **Hamachi**. Y
 **Friends:**
 1. Open RL Career Hub and go to **Setup & community bots** (or the **SETUP** tab inside a career). The **Online co-op** section is at the top.
 2. Under *Join a friend*, enter the host's address, pick a username and password, and click **Join**.
-3. The first time, make your player: a name, a nation and (if you like) a starting rating. Your player joins the host's team as a new teammate. After that, the same username and password always get you back in.
+3. The first time, make your player: a name, a team (the host's or any rival in the host's region), a nation and (if you like) a starting rating. Like any new player you have to earn a starting spot, unless your contract promises one. After that, the same username and password always get you back in.
 
 **Good to know:**
 - Each day that passes pays everyone's wages and runs everyone's weekly drill (with `auto-train`), not just the person who clicked.

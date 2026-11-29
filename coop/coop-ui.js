@@ -104,7 +104,13 @@
     if (profileForm) {
       const f = profileForm;
       section.append(el('h3', 'coop-sub', 'Make your player'));
-      section.append(el('p', 'doc-intro', "You join the host's team as a new player, with your own career: your wallet, contract, drills and inbox are yours."));
+      section.append(el('p', 'doc-intro', "You start a new player career in the host's league: on their team or a rival one. Your wallet, contract, drills and inbox are yours."));
+      const team = el('label', 'field coop-field');
+      const teamSelect = el('select');
+      teamSelect.name = 'team';
+      for (const t of f.teams || []) teamSelect.append(new Option(t.name + (t.id === f.team ? " (host's team)" : ''), String(t.id)));
+      teamSelect.value = String(f.team);
+      team.append(el('span', null, 'Team'), teamSelect);
       const nation = el('label', 'field coop-field');
       const select = el('select');
       select.name = 'nation';
@@ -113,8 +119,8 @@
       const rating = field('Starting rating (' + f.rating.min + '-' + f.rating.max + ', blank = normal)', 'rating', 'number');
       rating.querySelector('input').min = f.rating.min;
       rating.querySelector('input').max = f.rating.max;
-      section.append(form(v => act(() => window.rlcCoop.call('create', { name: v.name, nation: v.nation || null, rating: v.rating === '' ? null : Number(v.rating) })),
-        'Create player', field('Player name', 'name', 'text', store.get('user')), nation, rating));
+      section.append(form(v => act(() => window.rlcCoop.call('create', { name: v.name, teamId: v.team === undefined ? null : Number(v.team), nation: v.nation || null, rating: v.rating === '' ? null : Number(v.rating) })),
+        'Create player', field('Player name', 'name', 'text', store.get('user')), team, nation, rating));
       const r = el('div', 'btnrow coop-actions');
       r.append(button('Cancel', () => { profileForm = null; act(() => window.rlcCoop.call('leave')); }, 'ghost'));
       section.append(r);
