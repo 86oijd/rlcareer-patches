@@ -75,7 +75,7 @@ def patch_sim_best_grade(text):
         "s=((_0x299805?_0x299805[_0xd4defa(0x5bc)]:60)-55)/40-SIM_DIFF[_0x548152[_0xd4defa(0x287)]]"
         "+SIM_LIFT+(_0x587c6d()+_0x587c6d()+_0x587c6d()-1.5)*.2,"
         "_0x182573=(_0x98cb61[_0xd4defa(0x487)]||[]).filter(e=>e&&e.map==_0x548152.id&&!e.simulated"
-        "&&DRILL_PAY[e.grade]).map(e=>e.grade).sort()[0]||(s>=.75?'A':s>=.55?'B':s>=.35?'C':s>=.15?'D':'F'),",
+        "&&DRILL_PAY[e.grade]).map(e=>e.grade).concat(s>=.75?'A':s>=.55?'B':s>=.35?'C':s>=.15?'D':'F').sort()[0],",
     )
     out = fit(fn, shrink_literals(out))
     return text[:start] + out + text[end:]
@@ -269,8 +269,8 @@ function rlcAutoTrain(s,rand){try{
   const owned=drillsOwned(s);
   if(!owned.length)return;
   // Re-checked every week over every map of every drill you own (so newly bought drills count):
-  // a map you've played gives your best grade there when simulated; one you haven't gives the
-  // game's roll, which is fixed for the week, so work out what it would land on. Pick the most XP.
+  // simulating gives the better of your best played grade on that map (with sim-best-grade) and the
+  // game's roll, which is fixed for the week, so work out exactly what each map gives. Pick the most XP.
   // (XP depends on grade, drill type and map difficulty.)
   const rank={A:0,B:1,C:2,D:3,F:4};
   const played={};
@@ -280,14 +280,15 @@ function rlcAutoTrain(s,rand){try{
   }
   const me=playerById(s,s.userPlayerId);
   const toGrade=v=>v>=.75?'A':v>=.55?'B':v>=.35?'C':v>=.15?'D':'F';
-  const rolledXp=(kind,m)=>{ // exactly the roll simulateDrill makes (seeded by week, map and player)
+  const simXp=(kind,m)=>{ // exactly the roll simulateDrill makes (seeded by week, map and player)
     const base=((me?me.rating:60)-55)/40-(SIM_DIFF[m.difficulty]||0)+SIM_LIFT;
     const r=makeRand(nameSeed('drill-sim:'+w.key+':'+m.id+':'+s.userPlayerId+(s.drillTest?':'+((s.simRolls||0)+1):'')));
-    return drillXp(toGrade(base+(r()+r()+r()-1.5)*.2),kind,m);
+    const roll=toGrade(base+(r()+r()+r()-1.5)*.2);
+    return drillXp(played[m.id]&&rank[played[m.id]]<rank[roll]?played[m.id]:roll,kind,m);
   };
   let pick=null;
   for(const kind of owned)for(const m of mapsFor(kind)){
-    const xp=played[m.id]?drillXp(played[m.id],kind,m):rolledXp(kind,m);
+    const xp=simXp(kind,m);
     if(!pick||xp>pick.xp||(xp===pick.xp&&played[m.id]&&!pick.played))pick={kind,map:m.id,xp,played:!!played[m.id]};
   }
   const last=(s.drillLog||[]).slice().reverse().find(e=>e&&owned.includes(e.kind));
@@ -317,7 +318,7 @@ FILE_PATCHES = [
 
 PATCHES = [
     ('sim-best-grade',
-     'Simulating a drill gives your best grade from played runs on that drill map',
+     'Simulating a drill gives at least your best grade from played runs on that drill map',
      '.simulated&&DRILL_PAY[e.grade]',
      patch_sim_best_grade),
 ]
