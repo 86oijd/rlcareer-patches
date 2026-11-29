@@ -234,7 +234,9 @@ def add_coop(archive):
             + main[len(strict):])
     main += (b'\n;' + COOP_MARKER + b'try{require("./coop/main.js")({app,ipcMain,engine,'
              b'getState:()=>state,setState:v=>{state=v},saveState:()=>saveState(),snapshot:()=>snapshot(),'
-             b'getWin:()=>win})}catch(e){console.error("[coop] failed to start",e)}\n')
+             b'getWin:()=>win,getSave:()=>({id:saveId,name:saveName}),'
+             b'copySave:n=>{saveId=makeSaveId(n);saveName=n;saveState();return saveId}})}'
+             b'catch(e){console.error("[coop] failed to start",e)}\n')
     archive.write('main.js', main)
 
     # preload: a small bridge for the co-op UI
@@ -324,11 +326,69 @@ PATCHES = [
 ]
 
 
+# --------------------------------------------------------------------------- picking patches
+
+MENU = [  # (id, what it does) in the order shown
+    ('coop', 'Online co-op career with friends over Hamachi (Setup screen + CO-OP tab)'),
+    ('auto-train', 'Training runs by itself: your weekly drill is simulated on Sunday for the most XP'),
+    ('sim-best-grade', 'Simulated drills never grade worse than your best played grade on that map'),
+]
+CHOICES_FILE = os.path.join(HERE, 'patch-choices.json')
+
+
+def choose():
+    """Let the player switch patches on/off (all off at first; remembered in patch-choices.json)."""
+    try:
+        with open(CHOICES_FILE) as f:
+            on = set(json.load(f)) & set(m[0] for m in MENU)
+    except (OSError, ValueError):
+        on = set()
+    while True:
+        print()
+        print('  Pick your patches (type a number to switch it on/off, then press Enter on an empty line):')
+        print()
+        for i, (pid, text) in enumerate(MENU, 1):
+            print('   %d. [%s] %s' % (i, 'X' if pid in on else ' ', text))
+        print()
+        try:
+            answer = input('  Number to switch, or Enter to install: ').strip()
+        except EOFError:
+            answer = ''
+        if not answer:
+            break
+        if answer.isdigit() and 1 <= int(answer) <= len(MENU):
+            pid = MENU[int(answer) - 1][0]
+            on.symmetric_difference_update({pid})
+        else:
+            print('  Type a number from 1 to %d.' % len(MENU))
+    try:
+        with open(CHOICES_FILE, 'w') as f:
+            json.dump(sorted(on), f)
+    except OSError:
+        pass
+    print()
+    return on
+
+
 # --------------------------------------------------------------------------- main
 
 def main(argv):
     args = [a for a in argv if not a.startswith('--')]
     restore = '--restore' in argv
+    # --only=coop,auto-train  applies just those patches (default: all)
+    only = None
+    for a in argv:
+        if a.startswith('--only='):
+            only = set(x.strip() for x in a[len('--only='):].split(',') if x.strip())
+    known = set(p[0] for p in PATCHES) | set(p[0] for p in FILE_PATCHES)
+    if only is not None and not only <= known:
+        print('Unknown patch name(s): %s. Known: %s' % (', '.join(sorted(only - known)), ', '.join(sorted(known))))
+        return 2
+    if '--choose' in argv and not restore:
+        only = choose()
+        if only is None:
+            return 1
+    wanted = lambda pid: only is None or pid in only
     if not args:
         print(__doc__)
         return 2
@@ -346,6 +406,12 @@ def main(argv):
                 return 1
             shutil.copyfile(bak, asar)
             print('Restored the original app.asar.')
+            return 0
+
+        if only is not None and not only:
+            if os.path.isfile(bak):
+                shutil.copyfile(bak, asar)
+            print('No patches picked: RL Career Hub is back to normal.')
             return 0
 
         with open(asar, 'rb') as f:
@@ -366,6 +432,8 @@ def main(argv):
 
         text = data.decode('latin-1')  # byte-for-byte round trip
         for pid, desc, marker, apply in PATCHES:
+            if not wanted(pid):
+                continue
             print('  applying %s: %s' % (pid, desc))
             new_text = apply(text)
             if len(new_text) != len(text) or marker not in new_text:
@@ -375,9 +443,14 @@ def main(argv):
 
         archive = Asar(data)
         archive.fix_integrity()
+        applied = [p[0] for p in PATCHES + [(f[0], 0, 0, 0) for f in FILE_PATCHES] if wanted(p[0])]
         for pid, desc, apply in FILE_PATCHES:
+            if not wanted(pid):
+                continue
             print('  applying %s: %s' % (pid, desc))
             apply(archive)
+        if wanted('coop'):  # lets co-op tell the host which patches this install has
+            archive.write('coop/features.json', json.dumps(applied).encode('utf-8'))
         data = archive.build()
 
         tmp = asar + '.tmp'

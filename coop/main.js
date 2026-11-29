@@ -211,18 +211,24 @@ const host = {
     if (!hub.engine.isPlayerCareer(state)) return { ok: false, error: 'Co-op needs a player career.' };
     const key = keyOf(username);
     if (!key || !password) return { ok: false, error: 'Enter a username and password.' };
+    let copied = null;
     if (!state.coop) {
+      // Co-op careers are their own save: keep the solo save as it is and continue in a copy.
+      hub.saveState();
       const me = hub.engine.playerById(state, state.userPlayerId);
       state.coop = {
         v: 1, host: key, active: key,
         members: { [key]: { name: String(username).trim(), playerId: state.userPlayerId, auth: hashPass(password), fields: null, joined: state.currentDate } },
       };
       if (me) me.isUser = true;
-      hub.saveState();
+      const solo = hub.getSave();
+      copied = String(solo.name || solo.id || 'Career').replace(/s*(co-op)$/i, '') + ' (co-op)';
+      hub.copySave(copied);
+      log('made co-op save', copied, 'from', solo.id);
     } else if (state.coop.host !== key || !passOk(state.coop.members[key].auth, password)) {
       return { ok: false, error: 'This career is already set up for co-op by another username, or the password is wrong.' };
     }
-    if (this.server) return { ok: true };
+    if (this.server) return { ok: true, copied };
 
     const { WebSocketServer } = require('ws');
     try {
@@ -245,7 +251,8 @@ const host = {
     }
     log('hosting on', PORT);
     notifyUi();
-    return { ok: true };
+    refreshUi();
+    return { ok: true, copied };
   },
 
   stop(reason) {

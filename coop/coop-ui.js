@@ -62,7 +62,10 @@
       const r = await fn();
       if (r && r.pick) { pickChoices = r.pick; if (r.error) message = { kind: 'error', text: r.error }; }
       else if (r && r.ok === false) message = { kind: 'error', text: r.error || 'That did not work.' };
-      else pickChoices = null;
+      else {
+        pickChoices = null;
+        if (r && r.copied) message = { kind: 'ok', text: 'Co-op now runs in its own save, "' + r.copied + '". Your solo save is untouched; load it any time to play alone.' };
+      }
     } catch (e) {
       message = { kind: 'error', text: String(e && e.message || e) };
     }
@@ -135,7 +138,7 @@
       section.append(el('h3', 'coop-sub', 'Host this career'));
       section.append(el('p', 'doc-intro', s.coopCareer
         ? 'This career is set up for co-op. Sign in as ' + s.hostName + ' to host it.'
-        : 'Choose a username and password for yourself. The career stays on this PC.'));
+        : 'Choose a username and password for yourself. Hosting makes a separate co-op copy of this career; your solo save stays as it is. The co-op save lives on this PC.'));
       section.append(form(v => act(() => window.rlcCoop.call('host', { user: v.user, pass: v.pass })), 'Host',
         field('Username', 'user', 'text', s.hostName || store.get('user') || (s.player && s.player.name)),
         field('Password', 'pass', 'password')));

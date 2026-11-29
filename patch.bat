@@ -1,8 +1,9 @@
 @echo off
 setlocal
-rem Usage: patch.bat ["install folder"] [--restore]
+rem Usage: patch.bat ["install folder"] [--restore | --only=coop,auto-train]
 rem With no folder given it uses the folder saved from last time, then the default install
 rem location, then asks. The folder it finds is saved in install-folder.txt for next time.
+rem With no option it shows a menu to pick the patches (remembered in patch-choices.json).
 
 set "SAVED=%~dp0install-folder.txt"
 set "HUB=%~1"
@@ -21,6 +22,7 @@ if not exist "%HUB%\resources\python\python.exe" (
 )
 > "%SAVED%" echo %HUB%
 echo Using RL Career Hub in "%HUB%"
+if not defined MODE set "MODE=--choose"
 
 "%HUB%\resources\python\python.exe" -I "%~dp0patcher.py" "%HUB%" %MODE%
 pause

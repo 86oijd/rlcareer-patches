@@ -1,6 +1,6 @@
 # RL Career Hub community patches
 
-Small unofficial tweaks for an installed copy of RL Career Hub. Not made by or affiliated with the RL Career Hub developer.
+Small unofficial tweaks for an installed copy of RL Career Hub. Pick the ones you want: they are all off until you switch them on. Not made by or affiliated with the RL Career Hub developer.
 
 This repo contains **only patch scripts**, no part of the app. Everyone needs their own copy of RL Career Hub installed.
 
@@ -18,11 +18,11 @@ Up to 3 people share one player career. Each of you plays your own player on the
 
 The career lives on the **host's PC**. Friends connect to it over **Hamachi**. You don't need port forwarding or any online account.
 
-**Everyone:** run `patch.bat` (see below), and be in the same Hamachi network.
+**Everyone:** run `patch.bat` with **co-op** switched on (see below), and be in the same Hamachi network. You can leave the other patches off. In a co-op career, the host's patches decide how drills work for everyone.
 
 **Host:**
 1. Load your player career and open the **SETUP** tab. The **Online co-op** section is at the top.
-2. Under *Host this career*, choose a username and password for yourself and click **Host**.
+2. Under *Host this career*, choose a username and password for yourself and click **Host**. This makes a separate co-op copy of your career called "*name* (co-op)" and switches to it. Your solo save stays exactly as it was, so you can still play it alone.
 3. The tab shows your Hamachi address (starts with `25.`). Send it to your friends.
 4. The first time, Windows may ask whether RL Career Hub can use the network. Allow it.
 5. Keep RL Career Hub open while your friends play.
@@ -46,7 +46,8 @@ Want to try playing career matches together? Follow the step-by-step tutorial in
 
 1. Close RL Career Hub completely (check the system tray).
 2. Double-click `patch.bat`. If the app isn't in the default location, it asks once for the install folder (the one containing `RL Career Hub.exe`) and remembers it in `install-folder.txt`. You can also drag that folder onto `patch.bat`.
-3. Start RL Career Hub as normal.
+3. Pick your patches: type a patch's number to switch it on or off, then press Enter on an empty line to install. Everything starts off. Your picks are remembered for next time (`patch-choices.json`). Picking nothing puts RL Career Hub back to normal.
+4. Start RL Career Hub as normal.
 
 Nothing needs installing: the script uses the Python that comes with RL Career Hub.
 
