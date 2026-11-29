@@ -1,86 +1,20 @@
 'use strict';
-// RL Career Hub co-op: UI side. A CO-OP tab after SETUP (and a small button on the main menu,
-// where there are no tabs, so friends can join). window.rlcCoop comes from the preload hook.
+// RL Career Hub co-op: UI side. window.rlcCoop comes from the preload hook.
+//  - Setup screen (main menu and the SETUP tab): an "Online co-op" section to host, join or leave.
+//  - In a career: a CO-OP tab after SETUP showing every co-op player.
+// The app redraws its screens often, so both are re-added whenever they go missing.
 (function () {
   if (!window.rlcCoop) return;
 
-  let open = false;
   let pickChoices = null; // teammates offered after a first login
   let message = null;     // { kind: 'error'|'ok', text }
   let busy = false;
-
-  const page = document.createElement('div');
-  page.className = 'coop-page hidden';
-  document.body.appendChild(page);
-
-  const fab = document.createElement('button');
-  fab.className = 'coop-fab hidden';
-  fab.textContent = 'Co-op';
-  fab.addEventListener('click', () => (open ? close() : show()));
-  document.body.appendChild(fab);
+  let status = null;      // last coop:status
 
   const store = {
     get(k) { try { return localStorage.getItem('rlcCoop.' + k) || ''; } catch (_) { return ''; } },
     set(k, v) { try { localStorage.setItem('rlcCoop.' + k, v); } catch (_) {} },
   };
-
-  function setupTab() { return document.querySelector('[data-action="tab"][data-tab="setup"]'); }
-
-  function ensureTab() {
-    const setup = setupTab();
-    fab.classList.toggle('hidden', !!setup);
-    page.classList.toggle('coop-overlay', !setup);
-    if (!setup) { if (open) place(); return; }
-    let tab = setup.parentNode.querySelector('.coop-tab');
-    if (!tab) {
-      tab = setup.cloneNode(false);           // same look as the app's own tabs
-      tab.removeAttribute('data-action');     // the app must not handle it
-      tab.removeAttribute('data-tab');
-      tab.classList.remove('active');
-      tab.classList.add('coop-tab');
-      tab.textContent = 'Co-op';
-      tab.addEventListener('click', e => { e.stopPropagation(); open ? close() : show(); });
-      setup.after(tab);
-    }
-    if (open) {
-      tab.parentNode.querySelectorAll('[data-action="tab"].active').forEach(b => b.classList.remove('active'));
-      tab.classList.add('active');
-      place();
-    } else {
-      tab.classList.remove('active');
-    }
-  }
-
-  // With tabs: the page covers the content area under the tab bar. Without: a centred panel.
-  function place() {
-    const tab = document.querySelector('.coop-tab');
-    if (!tab) { page.style.top = page.style.left = page.style.right = page.style.bottom = ''; return; }
-    const bar = tab.parentNode.getBoundingClientRect();
-    page.style.top = (bar.bottom + 14) + 'px';
-    page.style.left = bar.left + 'px';
-    page.style.right = Math.max(16, bar.left) + 'px';
-    page.style.bottom = '16px';
-  }
-
-  function show() { open = true; page.classList.remove('hidden'); ensureTab(); render(); }
-  function close() {
-    open = false; page.classList.add('hidden');
-    const tab = document.querySelector('.coop-tab');
-    if (tab) tab.classList.remove('active');
-  }
-
-  document.addEventListener('click', e => {
-    if (open && e.target.closest && e.target.closest('[data-action="tab"]')) close();
-  }, true);
-  document.addEventListener('keydown', e => { if (open && e.key === 'Escape') close(); });
-  window.addEventListener('resize', () => { if (open) place(); });
-  new MutationObserver(ensureTab).observe(document.getElementById('app') || document.body, { childList: true, subtree: true });
-  ensureTab();
-
-  window.rlcCoop.on(d => {
-    if (d && d.type === 'left' && d.reason) message = { kind: 'error', text: d.reason };
-    if (open) render();
-  });
 
   // ------------------------------------------------------------------ small DOM helpers
   function el(tag, cls, text) {
@@ -89,29 +23,29 @@
     if (text != null) n.textContent = text;
     return n;
   }
-  function card(title, ...children) {
-    const c = el('section', 'coop-card');
-    c.append(el('h2', null, title), ...children.filter(Boolean));
-    return c;
-  }
   function field(label, name, type, value) {
-    const wrap = el('label', 'coop-field');
+    const wrap = el('label', 'field coop-field');
     const input = el('input');
     input.name = name; input.type = type || 'text'; input.value = value || '';
     input.autocomplete = 'off'; input.spellcheck = false;
     wrap.append(el('span', null, label), input);
     return wrap;
   }
-  function button(text, onClick, secondary) {
-    const b = el('button', 'coop-btn' + (secondary ? ' secondary' : ''), text);
+  function button(text, onClick, kind) {
+    const b = el('button', 'btn ' + (kind || 'primary'), text);
+    b.type = 'button';
     b.disabled = busy;
-    b.addEventListener('click', onClick);
+    b.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); onClick(); });
     return b;
   }
-  function form(onSubmit, ...children) {
+  function form(onSubmit, submitText, ...fields) {
     const f = el('form', 'coop-form');
-    f.append(...children);
-    f.addEventListener('submit', e => { e.preventDefault(); onSubmit(Object.fromEntries(new FormData(f))); });
+    const go = el('button', 'btn primary', submitText);
+    go.type = 'submit'; go.disabled = busy;
+    const row = el('div', 'coop-fields');
+    row.append(...fields);
+    f.append(row, go);
+    f.addEventListener('submit', e => { e.preventDefault(); e.stopPropagation(); onSubmit(Object.fromEntries(new FormData(f))); });
     return f;
   }
   function row(label, value) {
@@ -123,7 +57,7 @@
   const title = s => String(s || '').replace(/(^|[-_ ])(\w)/g, (m, a, b) => (a ? ' ' : '') + b.toUpperCase());
 
   async function act(fn) {
-    busy = true; message = null; render(true);
+    busy = true; message = null; renderAll();
     try {
       const r = await fn();
       if (r && r.pick) { pickChoices = r.pick; if (r.error) message = { kind: 'error', text: r.error }; }
@@ -133,88 +67,156 @@
       message = { kind: 'error', text: String(e && e.message || e) };
     }
     busy = false;
-    render();
+    await refresh();
   }
 
-  // ------------------------------------------------------------------ page
-  let renderSeq = 0;
-  async function render(quick) {
-    const seq = ++renderSeq;
-    let s;
-    try { s = await window.rlcCoop.call('status'); } catch (e) { s = { error: String(e) }; }
-    if (seq !== renderSeq) return;
-    page.innerHTML = '';
-    if (s.error) { page.append(card('Online co-op', el('p', null, 'Co-op could not start: ' + s.error))); return; }
-
-    if (message) page.append(el('div', 'coop-msg ' + message.kind, message.text));
-    page.append(connectionCard(s));
-    if (s.members && s.members.length) page.append(...s.members.map(memberCard));
-    else page.append(card('Teammates', el('p', 'coop-muted', 'Up to 3 players share one career, each playing their own player on the same team. Wages, transfers, drills, social media and contracts are separate for each player.')));
-    page.append(el('div', 'coop-version', 'Co-op v' + s.version));
+  async function refresh() {
+    try { status = await window.rlcCoop.call('status'); } catch (e) { status = { error: String(e) }; }
+    renderAll();
   }
 
-  function connectionCard(s) {
+  // ------------------------------------------------------------------ Setup screen section
+  const section = el('section', 'doc-section coop-setup');
+  // keep the app's keyboard shortcuts out of our text boxes
+  section.addEventListener('keydown', e => e.stopPropagation());
+
+  function ensureSetupSection() {
+    const body = document.querySelector('.doc-card > .card-b');
+    if (!body) return false;
+    if (section.parentNode !== body) {
+      body.insertBefore(section, body.querySelector('.doc-section') || body.firstChild);
+      refresh();
+    }
+    return true;
+  }
+
+  function renderSetup() {
+    section.innerHTML = '';
+    section.append(el('h2', 'doc-section-title', 'Online co-op'));
+    const s = status;
+    if (!s) { section.append(el('p', 'doc-intro', 'Loading…')); return; }
+    if (s.error) { section.append(el('p', 'doc-intro', 'Co-op could not start: ' + s.error)); return; }
+    if (message) section.append(el('div', 'coop-msg ' + message.kind, message.text));
+
     if (pickChoices) {
-      return card('Pick your player',
-        el('p', null, 'You take over one of these teammates. Your own career starts now: your wallet, contract, drills and inbox are yours.'),
-        ...pickChoices.map(p => button(p.name + '  ·  ' + p.rating + ' rated, age ' + p.age,
-          () => act(() => window.rlcCoop.call('pick', { playerId: p.id })))),
-        button('Cancel', () => { pickChoices = null; act(() => window.rlcCoop.call('leave')); }, true));
+      section.append(el('p', 'doc-intro', 'Pick the teammate you take over. Your own career starts now: your wallet, contract, drills and inbox are yours.'));
+      const list = el('div', 'coop-picks');
+      list.append(...pickChoices.map(p => button(p.name + ' · ' + p.rating + ' rated · age ' + p.age,
+        () => act(() => window.rlcCoop.call('pick', { playerId: p.id })), 'ghost')));
+      section.append(list, el('div', 'btnrow coop-actions'));
+      section.lastChild.append(button('Cancel', () => { pickChoices = null; act(() => window.rlcCoop.call('leave')); }, 'ghost'));
+      return;
     }
 
     if (s.role === 'friend') {
-      return card('Connected',
-        el('p', null, 'You are in the shared career as ' + s.name + ', hosted at ' + s.hostAddress + '.'),
-        el('p', 'coop-muted', 'Everything you do is saved on the host\'s PC. Playing matches and drills in Rocket League is host-only for now; simulate them instead.'),
-        button('Leave co-op', () => act(() => window.rlcCoop.call('leave')), true));
+      section.append(
+        el('p', 'doc-intro', 'Connected to ' + s.hostAddress + ' as ' + s.name + '. Everything you do is saved on the host\'s PC. Playing matches and drills in Rocket League is host-only for now; simulate them instead.'));
+      const r = el('div', 'btnrow coop-actions');
+      r.append(button('Leave co-op', () => act(() => window.rlcCoop.call('leave')), 'ghost'));
+      section.append(r);
+      return;
     }
 
     if (s.role === 'host') {
       const ham = (s.addresses || []).filter(a => a.hamachi);
-      const list = ham.length ? ham : s.addresses || [];
-      return card('Hosting',
-        el('p', null, 'Friends join with this address in their CO-OP tab:'),
-        ...list.map(a => el('div', 'coop-address', a.address + (a.hamachi ? '' : '  (' + a.name + ')'))),
-        ham.length ? null : el('p', 'coop-msg error', 'No Hamachi address found. Turn Hamachi on and join your network.'),
-        el('p', 'coop-muted', 'Keep RL Career Hub open while your friends play. The first time, Windows may ask to allow RL Career Hub through the firewall: allow it.'),
-        button('Stop hosting', () => act(() => window.rlcCoop.call('stop')), true));
+      section.append(el('p', 'doc-intro', 'Hosting. Friends join with this address in their Setup screen:'));
+      for (const a of (ham.length ? ham : s.addresses || [])) section.append(el('div', 'coop-address', a.address + (a.hamachi ? '' : '  (' + a.name + ')')));
+      if (!ham.length) section.append(el('div', 'coop-msg error', 'No Hamachi address found. Turn Hamachi on and join your network.'));
+      section.append(el('p', 'doc-intro', 'Keep RL Career Hub open while your friends play. The first time, Windows may ask to allow RL Career Hub through the firewall: allow it.'));
+      const r = el('div', 'btnrow coop-actions');
+      r.append(button('Stop hosting', () => act(() => window.rlcCoop.call('stop')), 'ghost'));
+      section.append(r);
+      return;
     }
 
-    // not connected
-    const parts = [];
+    // not connected: host (when a player career is loaded) and join
+    section.append(el('p', 'doc-intro', 'Play one career with up to 2 friends over Hamachi. Each of you is your own player on the same team, with your own wallet, wages, contract, drills and inbox.'));
     if (s.careerLoaded && s.playerCareer) {
-      parts.push(el('h3', null, 'Host this career'));
-      parts.push(form(v => act(() => window.rlcCoop.call('host', { user: v.user, pass: v.pass })),
-        el('p', 'coop-muted', s.coopCareer
-          ? 'This career is set up for co-op. Sign in as ' + s.hostName + ' to host it.'
-          : 'Pick a username and password for yourself. Your career and save stay on this PC.'),
+      section.append(el('h3', 'coop-sub', 'Host this career'));
+      section.append(el('p', 'doc-intro', s.coopCareer
+        ? 'This career is set up for co-op. Sign in as ' + s.hostName + ' to host it.'
+        : 'Choose a username and password for yourself. The career stays on this PC.'));
+      section.append(form(v => act(() => window.rlcCoop.call('host', { user: v.user, pass: v.pass })), 'Host',
         field('Username', 'user', 'text', s.hostName || store.get('user') || (s.player && s.player.name)),
-        field('Password', 'pass', 'password'),
-        el('button', 'coop-btn', 'Host')));
+        field('Password', 'pass', 'password')));
     } else if (s.careerLoaded) {
-      parts.push(el('p', 'coop-muted', 'Co-op needs a player career. Load one to host it.'));
-    } else {
-      parts.push(el('p', 'coop-muted', 'To host, load your player career first. To join a friend, sign in below.'));
+      section.append(el('p', 'doc-intro', 'To host, load a player career.'));
     }
-    parts.push(el('h3', null, 'Join a friend'));
-    parts.push(form(v => {
+    section.append(el('h3', 'coop-sub', 'Join a friend'));
+    section.append(el('p', 'doc-intro', 'Use the host\'s Hamachi address. First time? Pick any username and password: they become yours for that career.'));
+    section.append(form(v => {
       store.set('address', v.address); store.set('user', v.user);
       return act(() => window.rlcCoop.call('join', { address: v.address, user: v.user, pass: v.pass }));
-    },
-      el('p', 'coop-muted', 'Use the host\'s Hamachi address. New here? Pick any username and password: they become yours for this career.'),
+    }, 'Join',
       field('Host address', 'address', 'text', store.get('address')),
       field('Username', 'user', 'text', store.get('user')),
-      field('Password', 'pass', 'password'),
-      el('button', 'coop-btn', 'Join')));
-    return card('Online co-op', ...parts);
+      field('Password', 'pass', 'password')));
+  }
+
+  // ------------------------------------------------------------------ CO-OP tab (in a career)
+  let tabOpen = false;
+  const page = el('div', 'coop-page hidden');
+  document.body.appendChild(page);
+
+  function ensureTab() {
+    const setup = document.querySelector('[data-action="tab"][data-tab="setup"]');
+    if (!setup) { if (tabOpen) closeTab(); return; }
+    let tab = setup.parentNode.querySelector('.coop-tab');
+    if (!tab) {
+      tab = setup.cloneNode(false);           // same look as the app's own tabs
+      tab.removeAttribute('data-action');     // the app must not handle it
+      tab.removeAttribute('data-tab');
+      tab.classList.remove('active');
+      tab.classList.add('coop-tab');
+      tab.textContent = 'Co-op';
+      tab.addEventListener('click', e => { e.stopPropagation(); tabOpen ? closeTab() : openTab(); });
+      setup.after(tab);
+    }
+    if (tabOpen) {
+      tab.parentNode.querySelectorAll('[data-action="tab"].active').forEach(b => b.classList.remove('active'));
+      tab.classList.add('active');
+      place();
+    } else {
+      tab.classList.remove('active');
+    }
+  }
+  function place() {
+    const tab = document.querySelector('.coop-tab');
+    if (!tab) return;
+    const bar = tab.parentNode.getBoundingClientRect();
+    page.style.top = (bar.bottom + 14) + 'px';
+    page.style.left = bar.left + 'px';
+    page.style.right = Math.max(16, bar.left) + 'px';
+    page.style.bottom = '16px';
+  }
+  function openTab() { tabOpen = true; page.classList.remove('hidden'); ensureTab(); refresh(); }
+  function closeTab() {
+    tabOpen = false; page.classList.add('hidden');
+    const tab = document.querySelector('.coop-tab');
+    if (tab) tab.classList.remove('active');
+  }
+
+  function renderTab() {
+    if (!tabOpen) return;
+    page.innerHTML = '';
+    const s = status;
+    if (!s) return;
+    const members = s.members || [];
+    const head = el('div', 'coop-head');
+    head.append(el('p', null, s.role === 'host' ? 'You are hosting this career.'
+      : s.role === 'friend' ? 'Connected to ' + s.hostAddress + ' as ' + s.name + '.'
+      : members.length ? 'Co-op career. Host it from the Setup tab so your friends can join.'
+      : 'This is a solo career. To play it with friends, host it from the Setup tab.'));
+    page.append(head);
+    if (members.length) page.append(...members.map(memberCard));
   }
 
   function memberCard(m) {
     const p = m.player || {};
     const season = p.season || {};
-    const tags = [m.host ? 'Host' : null, m.you ? 'You' : null, m.online ? 'Online' : 'Offline'].filter(Boolean).join(' · ');
-    const c = card(m.name,
-      el('div', 'coop-tags' + (m.online ? ' on' : ''), tags),
+    const c = el('section', 'coop-card');
+    c.append(el('h2', null, m.name),
+      el('div', 'coop-tags' + (m.online ? ' on' : ''), [m.host ? 'Host' : null, m.you ? 'You' : null, m.online ? 'Online' : 'Offline'].filter(Boolean).join(' · ')),
       row('Player', p.name + (p.team ? ' (' + p.team + ')' : '')),
       row('Rating', p.rating),
       row('Age', p.age),
@@ -232,8 +234,24 @@
       row('This week', m.drills.week ? title(m.drills.week.kind) + (m.drills.week.done ? ' · done' + (m.drills.week.grade ? ' (' + m.drills.week.grade + ')' : '') : ' · not done') : 'No drill yet'),
       row('Drills owned', m.drills.owned.map(title).join(', ')),
       row('Recent grades', m.drills.recent.map(d => d.grade + (d.simulated ? '*' : '')).join(' ') || null),
-      row('Unread inbox', m.unread),
-    );
+      row('Unread inbox', m.unread));
     return c;
   }
+
+  // ------------------------------------------------------------------ wiring
+  function renderAll() { renderSetup(); renderTab(); }
+
+  document.addEventListener('click', e => {
+    if (tabOpen && e.target.closest && e.target.closest('[data-action="tab"]')) closeTab();
+  }, true);
+  document.addEventListener('keydown', e => { if (tabOpen && e.key === 'Escape') closeTab(); });
+  window.addEventListener('resize', () => { if (tabOpen) place(); });
+  new MutationObserver(() => { ensureSetupSection(); ensureTab(); })
+    .observe(document.getElementById('app') || document.body, { childList: true, subtree: true });
+  ensureSetupSection(); ensureTab();
+
+  window.rlcCoop.on(d => {
+    if (d && d.type === 'left' && d.reason) message = { kind: 'error', text: d.reason };
+    refresh();
+  });
 })();

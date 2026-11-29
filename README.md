@@ -21,21 +21,21 @@ The career lives on the **host's PC**. Friends connect to it over **Hamachi**. Y
 **Everyone:** run `patch.bat` (see below), and be in the same Hamachi network.
 
 **Host:**
-1. Load your player career and open the **CO-OP** tab (after Setup).
+1. Load your player career and open the **SETUP** tab. The **Online co-op** section is at the top.
 2. Under *Host this career*, choose a username and password for yourself and click **Host**.
 3. The tab shows your Hamachi address (starts with `25.`). Send it to your friends.
 4. The first time, Windows may ask whether RL Career Hub can use the network. Allow it.
 5. Keep RL Career Hub open while your friends play.
 
 **Friends:**
-1. Open RL Career Hub. On the main menu, click the **Co-op** button (bottom right). Inside a career, use the **CO-OP** tab.
+1. Open RL Career Hub and go to **Setup & community bots** (or the **SETUP** tab inside a career). The **Online co-op** section is at the top.
 2. Under *Join a friend*, enter the host's address, pick a username and password, and click **Join**.
 3. The first time, pick which teammate you take over. After that, the same username and password always get you back in.
 
 **Good to know:**
 - Each day that passes pays everyone's wages and runs everyone's weekly drill (with `auto-train`), not just the person who clicked.
 - Playing matches and drills in Rocket League is host-only for now. Friends can simulate theirs. Playing matches together over LAN comes next.
-- The CO-OP tab shows every player's rating, money, wage, trust, contract, drills and season stats.
+- The **CO-OP** tab (after Setup) shows every player's rating, money, wage, trust, contract, drills and season stats.
 - Your username and password only work for that host's career.
 
 ## LAN co-op test
