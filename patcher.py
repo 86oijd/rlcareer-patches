@@ -174,7 +174,8 @@ COOP_MARKER = b'/*rlcareer-coop*/'
 
 def is_patched(data):
     text = data.decode('latin-1')
-    return any(p[2] in text for p in PATCHES) or COOP_MARKER in data
+    return (any(p[2] in text for p in PATCHES) or COOP_MARKER in data
+            or AUTO_TRAIN_MARKER.encode() in data)
 
 
 def add_coop(archive):
@@ -212,7 +213,49 @@ def add_coop(archive):
     archive.write('renderer/index.html', html)
 
 
+AUTO_TRAIN_MARKER = '/*rlcareer-auto-train*/'
+AUTO_TRAIN_JS = AUTO_TRAIN_MARKER + r'''
+function rlcAutoTrain(s,rand){try{
+  if(!s||s.rlcAutoTrain===false)return;
+  if(!isPlayerCareer(s)){
+    // manager career: run squad training as soon as it is off cooldown (uses the slots you set)
+    if(trainingReady(s))runTraining(s,rand);
+    return;
+  }
+  // player career: on the last day of the week, simulate the drill if you haven't done one
+  const w=drillWeek(s);
+  if(w.done||w.daysLeft>1)return;
+  const owned=drillsOwned(s);
+  if(!owned.length)return;
+  const rank={A:0,B:1,C:2,D:3,F:4};
+  let pick=null;
+  for(const e of s.drillLog||[]){
+    if(!e||e.simulated||!(e.grade in rank)||!owned.includes(e.kind))continue;
+    const m=drillMap(e.map);
+    if(!m||m.kind!==e.kind)continue;
+    if(!pick||rank[e.grade]<rank[pick.grade])pick=e;
+  }
+  const last=(s.drillLog||[]).slice().reverse().find(e=>e&&owned.includes(e.kind));
+  if(pick)simulateDrill(s,pick.kind,pick.map);
+  else simulateDrill(s,last?last.kind:owned[0],null);
+}catch(e){}}
+'''
+
+
+def add_auto_train(archive):
+    """Training runs by itself as days pass (drills in a player career, squad training as a manager)."""
+    js = archive.read('engine/league.js').decode('utf-8')
+    m = re.search(r"function processDailyEvents\((\w+),(\w+)\)\{const \w+=\w+;"
+                  r"if\(\1\['lastProcessedDate'\]===\1\[\w+\(0x\w+\)\]\)return;", js)
+    if not m or js.count('function processDailyEvents(') != 1:
+        raise PatchError('processDailyEvents() has changed; auto training cannot be added')
+    js = js[:m.end()] + 'rlcAutoTrain(%s,%s);' % (m.group(1), m.group(2)) + js[m.end():]
+    js += '\n;' + AUTO_TRAIN_JS
+    archive.write('engine/league.js', js.encode('utf-8'))
+
+
 FILE_PATCHES = [
+    ('auto-train', 'Training happens automatically (weekly drill / squad training)', add_auto_train),
     ('coop', 'Online co-op career (login, shared career, Teammates tab)', add_coop),
 ]
 

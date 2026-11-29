@@ -9,6 +9,7 @@ This repo contains **only patch scripts**, no part of the app. Everyone needs th
 | Patch | What it does |
 |---|---|
 | `sim-best-grade` | Simulating a drill gives you the best grade you've earned by actually playing that drill map (an A before = an A when simulated). If you've never played that map, the normal random roll is used. Simulated results don't count towards your best. |
+| `auto-train` | Training happens by itself as days pass. **Player career:** if you haven't done your weekly drill by Sunday, it's simulated for you on the drill map where you've earned your best grade (so with `sim-best-grade` you keep getting that grade). You can still play a drill yourself any day before that. **Manager career:** squad training runs as soon as it's off cooldown, using the players in your training slots. |
 
 ## LAN co-op test
 
