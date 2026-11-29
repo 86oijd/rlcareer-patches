@@ -36,3 +36,11 @@
 .coop-tags.on { color: #45d483; }
 .coop-field select { width: 100%; box-sizing: border-box; padding: 6px 8px; background: transparent; color: var(--text, #e8ebf1); border: 0; border-bottom: 1px solid var(--line, #343c4e); font: inherit; }
 .coop-field select option { background: #1c2230; color: #e8ebf1; }
+
+/* A friend making their player on the game's own new-career screens: league-wide choices belong to the host's career */
+.rlc-coop-create .pre-start-screen .pre-field:has(#pre-savename),
+.rlc-coop-create .pre-start-screen .pre-field:has(.pre-series),
+.rlc-coop-create .pre-start-screen .pre-field:has(.pre-diffs),
+.rlc-coop-create .pick-foot > :not(.pre-back):not([data-action="pre-pick"]),
+.rlc-coop-create [data-action="pre-mode"]:not([data-mode="player"]) { display: none !important; }
+.rlc-coop-create .pick-region .pick-arrow { visibility: hidden; }

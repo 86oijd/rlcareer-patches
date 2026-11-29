@@ -30,7 +30,7 @@ The career lives on the **host's PC**. Friends connect to it over **Hamachi**. Y
 **Friends:**
 1. Open RL Career Hub and go to **Setup & community bots** (or the **SETUP** tab inside a career). The **Online co-op** section is at the top.
 2. Under *Join a friend*, enter the host's address, pick a username and password, and click **Join**.
-3. The first time, make your player: a name, a team (the host's or any rival in the host's region), a nation and (if you like) a starting rating. Like any new player you have to earn a starting spot, unless your contract promises one. After that, the same username and password always get you back in.
+3. The first time, you make your player on the game's own new-career screens, exactly like starting a player career: pick a club in the host's league (their team or a rival in their region), then your name, country and starting rating, and Start the career. You start like any new player (on the bench, trust 35, $0). After that, the same username and password always get you back in.
 
 **Good to know:**
 - Each day that passes pays everyone's wages and runs everyone's weekly drill (with `auto-train`), not just the person who clicked.

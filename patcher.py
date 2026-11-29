@@ -187,15 +187,15 @@ function rlcMemberDaily(s,rand){
     ()=>{if(typeof rlcAutoTrain==='function')rlcAutoTrain(s,rand);}];
   for(const f of steps){try{f();}catch(e){}}
 }
-// A new co-op player's own career, like the start of a player career (keeps the player's rating).
-function rlcInitMember(s){
-  s.trust=TRUST_START;s.inbox=[];s.wallet={balance:0};s.drillsOwned=[];
-  s.salaryMonth=s.currentDate.slice(0,7);
-  const team=teamById(s,s.userTeamId);
-  pushInbox(s,{type:'welcome',title:tl('Welcome to {club}',{club:team?team.name:''}),body:welcomeBody(s,false)});
-  ensureObjectives(s);
+// A new co-op player's own career: the game's own start of a player career (startPlayerCareer).
+function rlcInitMember(s,o){
+  s.inbox=[];
+  s.profile={avatar:null,banner:null,bio:null,reachSeen:false,siteDark:false,siteDarkOverride:null};
+  startPlayerCareer(s,{playerRating:o&&o.rating});
+  const w=s.inbox.find(m=>m.type==='welcome');
+  if(w)w.body=welcomeBody(s,managerPick(s).includes(s.userPlayerId));
 }
-// A new co-op player on the current team, made like the player at the start of a player career.
+// A new co-op player on the current team, made the way a new player career makes your player.
 function rlcCreatePlayer(s,o){
   const team=teamById(s,s.userTeamId);
   if(!team)throw new Error('team not found');
@@ -203,16 +203,14 @@ function rlcCreatePlayer(s,o){
   let id=s.players.reduce((m,p)=>Math.max(m,p.id),-1)+1;
   if(Number(s.nextId)>id)id=Number(s.nextId);
   s.nextId=id+1;
-  const mates=team.playerIds.map(i=>playerById(s,i)).filter(p=>p&&!p.retired);
-  const strength=mates.length?Math.round(mates.reduce((a,p)=>a+p.rating,0)/mates.length):60;
   const pick={playerRating:o.rating};
+  const strength=Math.round(teamStrength(s,autoLineup(s,team)))||60;
   const p=makePlayer(rand,new Set(s.players.map(x=>x.name)),{id,teamId:team.id,age:randInt(rand,16,18),
-    rating:startRatingFor(pick,realism(s)?PROSPECT_RATING:clamp(strength-6,45,95)),isUser:true,name:o.name,nation:o.nation||null});
+    rating:startRatingFor(pick,realism(s)?PROSPECT_RATING:clamp(strength-6,45,95)),isUser:true,name:o.name||'You',nation:o.nation||null});
   setChosenRating(p,pick);
-  p.ratingExact=p.rating;p.potential=p.rating;p.strengthProgress=0;
-  if(realism(s))p.wage=careerWageAt(s,p,team);
-  if(realMoney(s))p.econ='real';
+  p.potential=p.rating;p.strengthProgress=0;
   s.players.push(p);team.playerIds.push(p.id);
+  realiseNewPlayers(s);
   return p.id;
 }
 module.exports.rlcCreatePlayer=rlcCreatePlayer;

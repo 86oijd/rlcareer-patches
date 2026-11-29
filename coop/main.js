@@ -12,7 +12,7 @@ const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
 
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const PORT = Number(process.env.RLC_COOP_PORT) || 47823; // the env var is for tests
 const MAX_PLAYERS = 3;
 
@@ -183,6 +183,10 @@ async function runAs(key, channel, event, args) {
 
 // --------------------------------------------------------------------------- dispatch
 async function dispatch(channel, event, args) {
+  if (client.ws && !client.ready && client.profileForm) {
+    if (channel === 'list-clubs') return client.clubs(event, args);
+    if (channel === 'new-career') return client.startCareer(args[0] || {});
+  }
   if (client.ws && client.ready) {
     if (FRIEND_LEAVES.has(channel)) { client.leave('You left the co-op career.'); return raw.get(channel)(event, ...args); }
     if (FRIEND_LOCAL.has(channel)) return raw.get(channel)(event, ...args);
@@ -307,12 +311,12 @@ const host = {
         }
         if (Object.keys(c.members).length >= MAX_PLAYERS) return this.send(ws, { t: 'login-fail', error: 'This career already has ' + MAX_PLAYERS + ' players.' });
         pending = { key, name: String(msg.user).trim(), auth: hashPass(msg.pass) };
-        return this.send(ws, { t: 'profile', form: this.profileForm() });
+        return this.send(ws, { t: 'profile', form: await exclusive(() => this.profileForm()) });
       }
 
       if (msg.t === 'create' && pending) {
         const error = await exclusive(() => this.addMember(pending, msg.profile || {}));
-        if (error) return this.send(ws, { t: 'profile', form: this.profileForm(), error });
+        if (error) return this.send(ws, { t: 'profile', form: await exclusive(() => this.profileForm()), error });
         this.sockets.set(ws, pending.key);
         this.send(ws, { t: 'login-ok', name: pending.name });
         pending = null;
@@ -339,20 +343,22 @@ const host = {
     });
   },
 
-  // What a new friend fills in to make their player (like starting a player career).
+  // What a friend's new-career screen needs: this league's roster year, region and its clubs as they are now.
   profileForm() {
     const state = this.state;
-    const nations = [...new Set(state.players.map(p => p.nation).filter(n => typeof n === 'string' && n))].sort();
-    const r = hub.engine.START_RATING || { min: 40, max: 90 };
-    const taken = state.players.filter(p => !p.retired).map(p => String(p.name).toLowerCase());
-    return { nations, rating: { min: r.min, max: r.max }, taken: taken.length, teams: this.teamChoices(), team: state.userTeamId };
+    return { rosterYear: state.rosterYear || null, region: state.userRegion || null, team: state.userTeamId, teams: this.teamChoices() };
   },
 
-  // Teams a friend can join: the host's region (other regions only run as summaries).
+  // Clubs a friend can join: the host's region (other regions only run as summaries).
   teamChoices() {
     const state = this.state;
-    return state.teams.filter(t => !state.userRegion || t.region === state.userRegion)
-      .map(t => ({ id: t.id, name: t.name })).sort((a, b) => a.name.localeCompare(b.name));
+    const e = hub.engine;
+    return state.teams.filter(t => !state.userRegion || t.region === state.userRegion).map(t => {
+      const ids = e.lineupFor(state, t).slice(0, 3); // who starts there now
+      const players = ids.map(id => e.playerById(state, id)).filter(Boolean)
+        .map(p => ({ name: p.name, age: p.age || null, nation: p.nation || null }));
+      return { id: t.id, name: t.name, origName: t.origName || null, logo: t.logo || null, colors: t.colors || null, abbrev: t.abbrev || null, players };
+    });
   },
 
   // Returns an error message, or null when the friend's new player is on the team.
@@ -374,7 +380,7 @@ const host = {
       state.userTeamId = teamId;
       playerId = hub.engine.rlcCreatePlayer(state, { name, nation: profile.nation || null, rating: profile.rating });
       state.userPlayerId = playerId;
-      hub.engine.rlcInitMember(state);
+      hub.engine.rlcInitMember(state, { rating: profile.rating });
       c.members[pending.key] = { name: pending.name, playerId, auth: pending.auth, fields: swap.capture(state), joined: state.currentDate };
     } catch (e) {
       log('could not create player', e.message);
@@ -463,9 +469,9 @@ const client = {
         try { msg = unpack(data); } catch (_) { return; }
         if (this.ws !== ws) return;
         if (msg.t === 'login-fail') { done({ ok: false, error: msg.error }); this.leave(); }
-        else if (msg.t === 'profile') done({ ok: true, profile: msg.form, error: msg.error || null });
+        else if (msg.t === 'profile') { this.profileForm = msg.form; done({ ok: true, profile: msg.form, error: msg.error || null }); }
         else if (msg.t === 'login-ok') {
-          this.ready = true; this.name = msg.name;
+          this.ready = true; this.name = msg.name; this.profileForm = null;
           done({ ok: true, name: msg.name });
           refreshUi(); notifyUi();
         } else if (msg.t === 'res') {
@@ -485,7 +491,7 @@ const client = {
         let msg;
         try { msg = unpack(data); } catch (_) { return; }
         if (msg.t === 'login-ok') { ws.off('message', handler); resolve({ ok: true, name: msg.name }); }
-        else if (msg.t === 'profile') { ws.off('message', handler); resolve({ ok: true, profile: msg.form, error: msg.error }); }
+        else if (msg.t === 'profile') { ws.off('message', handler); this.profileForm = msg.form; resolve({ ok: true, profile: msg.form, error: msg.error }); }
       };
       ws.on('message', handler);
       this.send({ t: 'create', profile });
@@ -493,6 +499,42 @@ const client = {
   },
 
   send(msg) { try { this.ws.send(pack(msg)); } catch (_) {} },
+
+  // The game's club picker, showing the host's league: its region and its clubs as they are now.
+  async clubs(event, args) {
+    const f = this.profileForm;
+    const a = { ...(args[0] || {}), worldId: null, rosterYear: f.rosterYear || null };
+    let res = null;
+    try { res = await raw.get('list-clubs')(event, a); } catch (_) { res = null; }
+    const regions = (res && res.regions) || [];
+    const region = regions.find(r => r.id === f.region) || null;
+    const preview = new Map();
+    for (const r of regions) for (const c of r.clubs || []) preview.set(c.name, c);
+    const clubs = f.teams.map(t => {
+      const base = preview.get(t.name) || preview.get(t.origName) || {};
+      const photos = new Map((base.players || []).map(p => [p.name, p]));
+      return {
+        ...base, name: t.name, logo: t.logo || base.logo || null, colors: t.colors || base.colors || null,
+        abbrev: t.abbrev || base.abbrev || null, expectations: base.expectations || [], coopTeamId: t.id,
+        players: t.players.map(p => ({ ...(photos.get(p.name) || {}), ...p })),
+      };
+    });
+    const host = clubs.findIndex(c => c.coopTeamId === f.team);
+    if (host > 0) clubs.unshift(...clubs.splice(host, 1));
+    const one = { ...(region || { id: f.region, name: f.region || 'League' }), clubs };
+    return { ...(res || {}), regions: [one], rosterYears: f.rosterYear ? [f.rosterYear] : (res && res.rosterYears) || [], rosterYear: f.rosterYear || (res && res.rosterYear) || null, worldNote: null };
+  },
+
+  // "Start the career" on a friend's new-career screen: make their player in the host's league.
+  async startCareer(o) {
+    const f = this.profileForm;
+    const name = String(o.teamName || '').trim();
+    const team = f.teams.find(t => t.name === name) || f.teams.find(t => t.origName === name);
+    if (!team) return { ok: false, error: "Pick one of the clubs in the host's league." };
+    const r = await this.create({ name: o.playerName || '', teamId: team.id, nation: o.playerNation || null, rating: o.playerRating == null ? null : o.playerRating });
+    if (!r.ok || r.profile) return { ok: false, error: (r && r.error) || 'Could not create your player.' };
+    return this.call('get-state', []);
+  },
 
   request(t, ch, args) {
     return new Promise((resolve, reject) => {
@@ -519,7 +561,7 @@ const client = {
   reset() {
     for (const w of this.waiting.values()) { clearTimeout(w.timer); w.reject(new Error('Disconnected from the host.')); }
     this.waiting.clear();
-    this.ws = null; this.ready = false; this.name = null; this.parts = {};
+    this.ws = null; this.ready = false; this.name = null; this.parts = {}; this.profileForm = null;
   },
 
   leave(reason) {
@@ -593,6 +635,7 @@ function startCoop(h) {
   ipcMain.handle('coop:status', async () => {
     const state = h.getState();
     const base = { version: VERSION, port: PORT, addresses: lanAddresses() };
+    if (client.ws && !client.ready && client.profileForm) return { ...base, role: 'creating', hostAddress: client.address, members: [] };
     if (client.ready) {
       let v = { members: [] };
       try { v = await client.request('status'); } catch (_) {}

@@ -6,7 +6,6 @@
 (function () {
   if (!window.rlcCoop) return;
 
-  let profileForm = null; // after a first login: make your player
   let message = null;     // { kind: 'error'|'ok', text }
   let busy = false;
   let status = null;      // last coop:status
@@ -60,10 +59,9 @@
     busy = true; message = null; renderAll();
     try {
       const r = await fn();
-      if (r && r.profile) { profileForm = r.profile; if (r.error) message = { kind: 'error', text: r.error }; }
+      if (r && r.profile) { if (r.error) message = { kind: 'error', text: r.error }; else openCreator(r.profile); }
       else if (r && r.ok === false) message = { kind: 'error', text: r.error || 'That did not work.' };
       else {
-        profileForm = null;
         if (r && r.copied) message = { kind: 'ok', text: 'Co-op now runs in its own save, "' + r.copied + '". Your solo save is untouched; load it any time to play alone.' };
       }
     } catch (e) {
@@ -73,8 +71,32 @@
     await refresh();
   }
 
+  // Open the game's own new-career screens in player mode (they show the host's league while
+  // a friend is making a player; "Start the career" makes the player on the host's PC).
+  let creatorYear = null;
+  async function openCreator(form) {
+    if (form) creatorYear = form.rosterYear || null;
+    document.body.classList.add('rlc-coop-create');
+    const press = async data => {
+      const b = document.createElement('button');
+      b.hidden = true;
+      for (const [k, v] of Object.entries(data)) b.dataset[k] = v;
+      document.body.append(b);
+      b.click();
+      b.remove();
+      await new Promise(r => setTimeout(r, 60));
+    };
+    await press({ action: 'tab', tab: 'home' });
+    await press({ action: 'pre-door' });
+    await press({ action: 'pre-new' });
+    // a roster-year pick always reloads the club list, so it comes from the host's league
+    await press({ action: 'w-year', year: String(creatorYear || '') });
+    await press({ action: 'pre-mode', mode: 'player' });
+  }
+
   async function refresh() {
     try { status = await window.rlcCoop.call('status'); } catch (e) { status = { error: String(e) }; }
+    document.body.classList.toggle('rlc-coop-create', !!status && status.role === 'creating');
     renderAll();
   }
 
@@ -101,28 +123,12 @@
     if (s.error) { section.append(el('p', 'doc-intro', 'Co-op could not start: ' + s.error)); return; }
     if (message) section.append(el('div', 'coop-msg ' + message.kind, message.text));
 
-    if (profileForm) {
-      const f = profileForm;
+    if (s.role === 'creating') {
       section.append(el('h3', 'coop-sub', 'Make your player'));
-      section.append(el('p', 'doc-intro', "You start a new player career in the host's league: on their team or a rival one. Your wallet, contract, drills and inbox are yours."));
-      const team = el('label', 'field coop-field');
-      const teamSelect = el('select');
-      teamSelect.name = 'team';
-      for (const t of f.teams || []) teamSelect.append(new Option(t.name + (t.id === f.team ? " (host's team)" : ''), String(t.id)));
-      teamSelect.value = String(f.team);
-      team.append(el('span', null, 'Team'), teamSelect);
-      const nation = el('label', 'field coop-field');
-      const select = el('select');
-      select.name = 'nation';
-      select.append(new Option('No nation', ''), ...f.nations.map(n => new Option(n, n)));
-      nation.append(el('span', null, 'Nation'), select);
-      const rating = field('Starting rating (' + f.rating.min + '-' + f.rating.max + ', blank = normal)', 'rating', 'number');
-      rating.querySelector('input').min = f.rating.min;
-      rating.querySelector('input').max = f.rating.max;
-      section.append(form(v => act(() => window.rlcCoop.call('create', { name: v.name, teamId: v.team === undefined ? null : Number(v.team), nation: v.nation || null, rating: v.rating === '' ? null : Number(v.rating) })),
-        'Create player', field('Player name', 'name', 'text', store.get('user')), team, nation, rating));
+      section.append(el('p', 'doc-intro', "Connected to " + s.hostAddress + ". Make your player on the new-career screen, just like starting a player career: pick a club in the host's league, your name, country and starting rating, then Start the career."));
       const r = el('div', 'btnrow coop-actions');
-      r.append(button('Cancel', () => { profileForm = null; act(() => window.rlcCoop.call('leave')); }, 'ghost'));
+      r.append(button('Make my player', () => openCreator()));
+      r.append(button('Cancel', () => act(() => window.rlcCoop.call('leave')), 'ghost'));
       section.append(r);
       return;
     }
