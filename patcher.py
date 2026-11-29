@@ -268,14 +268,18 @@ function rlcAutoTrain(s,rand){try{
   if(w.done||w.daysLeft>1)return;
   const owned=drillsOwned(s);
   if(!owned.length)return;
+  // the played drill map that pays the most XP at your best grade there
+  // (XP depends on grade, drill type and map difficulty; simulating gives that best grade)
   const rank={A:0,B:1,C:2,D:3,F:4};
-  let pick=null;
+  const best={};
   for(const e of s.drillLog||[]){
     if(!e||e.simulated||!(e.grade in rank)||!owned.includes(e.kind))continue;
     const m=drillMap(e.map);
     if(!m||m.kind!==e.kind)continue;
-    if(!pick||rank[e.grade]<rank[pick.grade])pick=e;
+    if(!best[e.map]||rank[e.grade]<rank[best[e.map].grade])best[e.map]={kind:e.kind,map:e.map,grade:e.grade,xp:drillXp(e.grade,e.kind,m)};
   }
+  let pick=null;
+  for(const c of Object.values(best))if(!pick||c.xp>pick.xp)pick=c;
   const last=(s.drillLog||[]).slice().reverse().find(e=>e&&owned.includes(e.kind));
   if(pick)simulateDrill(s,pick.kind,pick.map);
   else simulateDrill(s,last?last.kind:owned[0],null);
